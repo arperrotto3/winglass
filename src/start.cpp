@@ -24,6 +24,7 @@ static std::wstring take_(wchar_t* p) {
     return s;
 }
 void StartMenu::scan() {
+    scanned = GetTickCount64();
     {
         std::lock_guard<std::mutex> g(lock);
         if (busy) return;
@@ -130,8 +131,7 @@ void StartMenu::toggle(Bar& from) {
     W = COLS * CW + SIDE * 2;
     H = TOP + CH * 5 + FOOT + 6;
     open(from, from.centreOf(W / 2 - 4));
-    static ULONGLONG scanned;
-    if (GetTickCount64() - scanned > 60000) scanned = GetTickCount64(), scan(); // something may have been installed
+    if (GetTickCount64() - scanned > 60000) scan(); // something may have been installed
 }
 D2D1_RECT_F StartMenu::cell(int i) const {
     float x = SIDE + i % COLS * CW, y = TOP + i / COLS * CH - scroll.x;

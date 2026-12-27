@@ -166,10 +166,10 @@ Check 'takes the colour of the wallpaper' ($c.r -gt $c.b + 10)
 Check 'the Windows key opens our menu' (Seen (StartMenu))
 [W]::Win(); Start-Sleep 1
 Check 'and closes it again' (!(Seen (StartMenu)))
-$app.Refresh(); $c = $app.TotalProcessorTime.TotalMilliseconds; Start-Sleep 6; $app.Refresh()
-$idle = ($app.TotalProcessorTime.TotalMilliseconds - $c) / 60
+Start-Sleep 5; $app.Refresh(); $c = $app.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $app.Refresh()
+$idle = ($app.TotalProcessorTime.TotalMilliseconds - $c) / 100
 Write-Host ("at rest: {0:n2} % of one core without a graphics card, {1:n0} MB" -f $idle, ($app.PrivateMemorySize64 / 1MB))
-Check 'is quiet at rest' ($idle -lt 12)
+Check 'is quiet at rest' ($idle -lt 6)
 Stop-Process $app; Start-Sleep 1
 
 if ($hadTray) {

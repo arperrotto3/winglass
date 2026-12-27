@@ -2,7 +2,7 @@
 
 A glass taskbar for Windows 11 with smooth, spring-driven animations. One small program, nothing to install.
 
-**State: 0.2, early.** By default it sits just above the normal taskbar and changes nothing.
+**State: 0.3, early.** By default it sits just above the normal taskbar and changes nothing.
 
 ## What it does
 
@@ -12,10 +12,16 @@ A glass taskbar for Windows 11 with smooth, spring-driven animations. One small 
 - Hover over an icon for live previews of its windows; click one to go there, or close it from the preview
 - Drag icons to reorder them; the order is remembered
 - Scroll on the bar to change the volume
-- Start, quick settings and notifications open the Windows ones
+- A glass Start menu with search; quick settings and notifications open the Windows ones
+- Pin and unpin apps with a right click, on the bar or in the Start menu
+- Takes its colors from your wallpaper
+- PC stats (CPU, memory, GPU, and the temperature of NVIDIA cards) and how much of your Claude plan is used
+- One bar on every screen
 - Draws only while something moves
 
-Right click an empty spot (or the clock) for the settings: glass style, start with Windows, and **Hide the Windows taskbar**.
+Right click an empty spot (or the clock) for the settings: glass, tint, size, bounce, and what is shown.
+
+The Claude numbers come from a file the Claude app keeps on your PC. WinGlass never asks the internet for anything and never touches a login. If the Windows key should open the WinGlass Start menu, it has to watch the keyboard for that key; this is off until you switch it on, and nothing typed is kept.
 
 ## If something goes wrong
 
@@ -24,8 +30,8 @@ A second tiny copy of WinGlass waits in the background while the taskbar is hidd
 ## Not there yet
 
 - Icons in the notification area (Discord, Steam and so on)
-- More than one screen
-- Pinned Microsoft Store apps show up only while they are open
+- Files in the search
+- A temperature for the processor: Windows does not offer one without a driver
 
 ## Building
 

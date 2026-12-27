@@ -9,7 +9,7 @@ const float BAR_H = 56, PAD = 8, CELL = 48, ICON = 30, CLOCK_W = 86, GAUGE = 42;
 struct Gauge {
     std::wstring label, text;
     bool ai = false;
-    Spring level{0, 120, 22};
+    Spring level{0, 300, 34};
 };
 struct Scene {
     std::vector<App> apps;

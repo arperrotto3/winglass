@@ -20,6 +20,8 @@ void Scene::read(const Readings& r, bool stats, bool claude) {
         g.ai = ai;
         g.text = std::to_wstring((int)std::lround(v)) + (degrees ? L"\x00B0" : L"%");
         g.level.to = std::round(v) / 100;
+        // Small changes are not worth a movement, with everything that has to be drawn for it.
+        if (std::fabs(g.level.to - g.level.x) < .05f) g.level.jump(g.level.to);
         now.push_back(g);
     };
     if (stats) {

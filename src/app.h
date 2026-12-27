@@ -95,6 +95,7 @@ struct StartMenu : Panel {
     std::wstring query;
     int selected = 0, pressed = -1;
     Spring scroll{0, 260, 32}, selX{0, 520, 42}, selY{0, 520, 42};
+    ULONGLONG scanned = 0;
     int sure = -1; // the power button that was pressed once
     void toggle(Bar& from);
     void scan(); // looks for programs, on a thread of its own

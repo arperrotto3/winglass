@@ -121,7 +121,11 @@ static Readings read() {
     Nvidia::Use use;
     if (nv.card && nv.temp && !nv.temp(nv.card, 0, &t)) r.gpuTemp = (float)t;
     if (nv.card && nv.rates && !nv.rates(nv.card, &use)) r.gpu = (float)use.gpu;
-    else r.gpu = other.read();
+    else {
+        // Slow to ask, so only every other time.
+        static float was = -1;
+        r.gpu = turn % 2 ? was : was = other.read();
+    }
     if (turn++ % 15 == 0) kept = {}, claude(kept);
     r.five = kept.five;
     r.week = kept.week;
