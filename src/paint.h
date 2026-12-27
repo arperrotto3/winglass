@@ -16,6 +16,9 @@ struct Scene {
     bool inside = false;
     int pressed = -1000;
     HWND front = nullptr;
+    std::wstring drag;                      // the app being dragged along the bar
+    Spring volume{0, 420, 36}, volumeA{0, 300, 30};
+    bool muted = false;
 
     enum { NONE = -1000, START = -1, QUICK = -2, CLOCK = -3 };
     float startX() const { return PAD + CELL / 2; }
@@ -29,7 +32,8 @@ struct Scene {
 
 struct Painter {
     Com<IDWriteFactory> write;
-    Com<IDWriteTextFormat> time, date, letter;
+    Com<IDWriteTextFormat> time, date, letter, label, title;
     HRESULT init();
+    void pane(ID2D1RenderTarget* rt, float w, float h); // a sheet of glass: light from above, bright rim
     void draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now);
 };

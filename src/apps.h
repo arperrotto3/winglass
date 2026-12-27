@@ -18,6 +18,7 @@ struct App {
     Spring press{0, 700, 34};  // sinks when pressed
     Spring hop{0, 260, 13};    // jumps when started
     Spring mark{0, 420, 30};   // the little line below
+    Spring slide{0, 420, 32};  // how far it still is from its place
     float x = 0;               // centre, set by the layout
 };
 

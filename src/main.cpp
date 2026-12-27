@@ -1,12 +1,11 @@
 // WinGlass: a glass taskbar for Windows 11.
+#include "gfx.h"
 #include "paint.h"
+#include "preview.h"
 #include "taskbar.h"
+#include "volume.h"
 #include <algorithm>
-#include <d2d1_1.h>
-#include <d3d11.h>
-#include <dcomp.h>
 #include <dwmapi.h>
-#include <dxgi1_2.h>
 #include <shlobj.h>
 
 // ---- settings
@@ -18,7 +17,15 @@ std::wstring settingsFile() {
         if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) dir = std::wstring(p) + L"\\WinGlass";
         CoTaskMemFree(p);
         CreateDirectoryW(dir.c_str(), nullptr);
-        return dir + L"\\winglass.ini";
+        std::wstring f = dir + L"\\winglass.ini";
+        // Starting with this mark, Windows keeps names in every alphabet.
+        HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD n;
+            WriteFile(h, "\xFF\xFE", 2, &n, nullptr);
+            CloseHandle(h);
+        }
+        return f;
     }();
     return f;
 }
@@ -32,7 +39,7 @@ void writeInt(const wchar_t* key, int v) { WritePrivateProfileStringW(L"winglass
 // ---- the window
 
 static const UINT WM_APPBAR = WM_APP + 1, WM_REFRESH = WM_APP + 2;
-enum { TICK = 1, SETTLE = 2 };
+enum { TICK = 1, SETTLE, HOVER, UNHOVER, QUIET };
 enum { M_REPLACE = 1, M_GLASS = 10, M_AUTOSTART = 20, M_QUIT, M_NEW, M_CLOSE };
 static const wchar_t RUN[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -42,7 +49,6 @@ struct Bar {
     Scene scene;
     Painter paint;
     float scale = 1;
-    int swapW = 0, swapH = 0;
     bool away = false;  // a full-screen program is in front
     bool docked = false; // Windows keeps other windows off our strip
     bool dirty = true;
@@ -50,14 +56,11 @@ struct Bar {
     RECT last{};
 
     Com<IWICImagingFactory> wic;
-    Com<ID2D1Factory1> d2d;
-    Com<ID3D11Device> d3d;
-    Com<ID2D1DeviceContext> dc;
-    Com<IDXGISwapChain1> swap;
-    Com<ID2D1Bitmap1> target;
-    Com<IDCompositionDevice> comp;
-    Com<IDCompositionTarget> compTarget;
-    Com<IDCompositionVisual> visual;
+    Gfx gfx;
+    Surface surface;
+    Preview preview;
+    std::wstring hoverKey; // what the pointer rests on
+    float downX = 0;
 
     int px(float v) const { return (int)std::lround(v * scale); }
     int iconPx() const { return px(ICON * 1.34f); }
@@ -65,7 +68,12 @@ struct Bar {
     HRESULT graphics();
     void frame(float dt);
     void placeWindow();
-    void glass();
+    void style();
+    void hovering();
+    void openPreview();
+    void drop(bool keep);
+    void scroll(int steps);
+    App* find(const std::wstring& key);
     void dock(bool on);
     void setReplace(bool on);
     void checkFullscreen();
@@ -77,51 +85,17 @@ static Bar bar;
 
 HRESULT Bar::graphics() {
     for (auto& a : scene.apps) a.bitmap.reset();
-    target.reset(); dc.reset(); visual.reset(); compTarget.reset(); comp.reset(); swap.reset(); d3d.reset();
-    HRESULT hr = E_FAIL;
-    for (auto type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
-        if (SUCCEEDED(hr = D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, d3d.put(), nullptr, nullptr))) break;
+    preview.bitmap.reset();
+    surface.drop();
+    preview.surface.drop();
+    HRESULT hr = gfx.init();
     if (FAILED(hr)) return hr;
-    Com<IDXGIDevice1> dxgi;
-    Com<IDXGIAdapter> adapter;
-    Com<IDXGIFactory2> factory;
-    Com<ID2D1Device> device;
-    if (FAILED(hr = d3d->QueryInterface(__uuidof(IDXGIDevice1), dxgi.pv())) || FAILED(hr = dxgi->GetAdapter(adapter.put())) ||
-        FAILED(hr = adapter->GetParent(__uuidof(IDXGIFactory2), factory.pv()))) return hr;
-    dxgi->SetMaximumFrameLatency(1);
-    if (FAILED(hr = d2d->CreateDevice(dxgi.p, device.put())) || FAILED(hr = device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.put()))) return hr;
-
-    // As wide as the screen once and for all: the bar can grow without new buffers.
+    // As wide as the screen once and for all: both can grow without new buffers.
     MONITORINFO m{sizeof m};
-    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &m);
-    swapW = m.rcMonitor.right - m.rcMonitor.left;
-    swapH = px(BAR_H);
-    DXGI_SWAP_CHAIN_DESC1 d{};
-    d.Width = swapW;
-    d.Height = swapH;
-    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    d.SampleDesc.Count = 1;
-    d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    d.BufferCount = 2;
-    d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    d.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-    if (FAILED(hr = factory->CreateSwapChainForComposition(d3d.p, &d, nullptr, swap.put()))) return hr;
-    if (FAILED(hr = DCompositionCreateDevice(dxgi.p, __uuidof(IDCompositionDevice), comp.pv())) || FAILED(hr = comp->CreateTargetForHwnd(hwnd, TRUE, compTarget.put())) ||
-        FAILED(hr = comp->CreateVisual(visual.put()))) return hr;
-    visual->SetContent(swap.p);
-    compTarget->SetRoot(visual.p);
-    if (FAILED(hr = comp->Commit())) return hr;
-
-    Com<IDXGISurface> surface;
-    if (FAILED(hr = swap->GetBuffer(0, __uuidof(IDXGISurface), surface.pv()))) return hr;
-    D2D1_BITMAP_PROPERTIES1 p{};
-    p.pixelFormat = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
-    p.dpiX = p.dpiY = 96;
-    p.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
-    if (FAILED(hr = dc->CreateBitmapFromDxgiSurface(surface.p, &p, target.put()))) return hr;
-    dc->SetTarget(target.p);
-    dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); // coloured edges look wrong on glass
-    return S_OK;
+    GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &m);
+    int w = m.rcMonitor.right - m.rcMonitor.left;
+    if (FAILED(hr = gfx.make(surface, hwnd, w, px(BAR_H)))) return hr;
+    return gfx.make(preview.surface, preview.hwnd, w, px(180));
 }
 
 void Bar::frame(float dt) {
@@ -134,23 +108,21 @@ void Bar::frame(float dt) {
     }
     scene.step(dt);
     placeWindow();
-    if (!dc) return;
+    preview.step(dt);
+    if (!surface.target) return;
+    preview.draw(gfx, paint);
     SYSTEMTIME now;
     GetLocalTime(&now);
-    dc->BeginDraw();
-    dc->SetTransform(D2D1::Matrix3x2F::Identity());
-    dc->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
-    dc->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
-    paint.draw(dc.p, scene, now);
-    HRESULT hr = dc->EndDraw();
-    if (SUCCEEDED(hr)) hr = swap->Present(1, 0); // waits for the screen, whatever its refresh rate
-    if (FAILED(hr)) graphics(); // the graphics driver was reset
+    gfx.begin(surface, scale);
+    paint.draw(gfx.dc.p, scene, now);
+    // Waits for the screen, whatever its refresh rate. It fails when the graphics driver was reset.
+    if (FAILED(gfx.end(surface, true))) graphics();
 }
 
 void Bar::placeWindow() {
     MONITORINFO m{sizeof m};
     GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &m);
-    int w = std::min(px(std::max(scene.width.x, 60.f)), swapW ? swapW : 99999), h = px(BAR_H);
+    int w = std::min(px(std::max(scene.width.x, 60.f)), surface.w ? surface.w : 99999), h = px(BAR_H);
     int x = (m.rcMonitor.left + m.rcMonitor.right - w) / 2;
     int bottom = set.replace ? m.rcMonitor.bottom : m.rcWork.bottom;
     RECT r{x, bottom - h - px(8), x + w, bottom - px(8)};
@@ -159,26 +131,61 @@ void Bar::placeWindow() {
     SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_NOCOPYBITS);
 }
 
-void Bar::glass() {
-    // The first two styles use a call that Microsoft does not document, but its own shell depends on.
-    struct Accent { int state, flags; DWORD colour; int animation; };
-    struct Data { int attribute; void* data; SIZE_T size; };
-    using Set = BOOL(WINAPI*)(HWND, Data*);
-    static auto call = reinterpret_cast<Set>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute")));
-    // 4 acrylic, 3 plain blur, 0 off. The colour is alpha, blue, green, red.
-    Accent a{set.glass == 0 ? 4 : set.glass == 1 ? 3 : 0, 0, set.glass == 0 ? 0x66201C1Cu : 0x30201C1Cu, 0};
-    Data d{19, &a, sizeof a};
-    if (call) call(hwnd, &d);
-    MARGINS all{-1, -1, -1, -1};
-    DwmExtendFrameIntoClientArea(hwnd, &all);
-    DWORD v = 1;
-    DwmSetWindowAttribute(hwnd, 20, &v, sizeof v); // dark
-    v = 2;
-    DwmSetWindowAttribute(hwnd, 33, &v, sizeof v); // round corners
-    v = 0xFFFFFFFE;
-    DwmSetWindowAttribute(hwnd, 34, &v, sizeof v); // no border: we draw our own
-    v = set.glass == 2 ? 3 : 1;
-    DwmSetWindowAttribute(hwnd, 38, &v, sizeof v); // the material of Windows 11
+void Bar::style() {
+    glass(hwnd, set.glass);
+    glass(preview.hwnd, set.glass);
+}
+
+App* Bar::find(const std::wstring& key) {
+    auto it = std::find_if(scene.apps.begin(), scene.apps.end(), [&](const App& a) { return a.key == key; });
+    return it == scene.apps.end() ? nullptr : &*it;
+}
+void Bar::openPreview() {
+    App* a = find(hoverKey);
+    if (!a || a->gone || !scene.drag.empty()) return;
+    MONITORINFO m{sizeof m};
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &m);
+    preview.show(*a, (last.left - m.rcMonitor.left) / scale + a->x, m.rcMonitor, last.top, scale, paint);
+    dirty = true;
+}
+void Bar::hovering() {
+    int on = scene.drag.empty() && scene.pressed == Scene::NONE ? scene.hit(scene.mouseX) : Scene::NONE;
+    std::wstring key = on >= 0 ? scene.apps[on].key : L"";
+    if (key == hoverKey) return;
+    hoverKey = key;
+    KillTimer(hwnd, HOVER);
+    if (!key.empty()) {
+        KillTimer(hwnd, UNHOVER);
+        SetTimer(hwnd, HOVER, preview.want ? 50 : 380, nullptr);
+    } else if (preview.want) {
+        SetTimer(hwnd, UNHOVER, 220, nullptr);
+    }
+}
+// The end of a drag. The icon glides from the pointer into its new place.
+void Bar::drop(bool keep) {
+    if (scene.drag.empty()) return;
+    scene.drag.clear();
+    dirty = true;
+    if (!keep) return;
+    std::wstring all;
+    for (auto& a : scene.apps) all += a.key + L"|";
+    WritePrivateProfileStringW(L"winglass", L"order", all.c_str(), settingsFile().c_str());
+}
+static void sortApps(std::vector<App>& apps) {
+    std::vector<wchar_t> b(32767);
+    GetPrivateProfileStringW(L"winglass", L"order", L"", b.data(), (DWORD)b.size(), settingsFile().c_str());
+    std::wstring all = L"|" + std::wstring(b.data());
+    auto at = [&](const App& a) { return all.find(L"|" + a.key + L"|"); }; // new ones go last
+    std::stable_sort(apps.begin(), apps.end(), [&](const App& a, const App& c) { return at(a) < at(c); });
+}
+void Bar::scroll(int steps) {
+    float level;
+    if (!changeVolume(steps * .02f, level, scene.muted)) return;
+    if (scene.volumeA.x < .02f) scene.volume.x = level - steps * .02f;
+    scene.volume.to = level;
+    scene.volumeA.to = 1;
+    SetTimer(hwnd, QUIET, 1200, nullptr);
+    dirty = true;
 }
 
 void Bar::dock(bool on) {
@@ -229,13 +236,25 @@ void Bar::checkFullscreen() {
     }
     if (full != away) {
         away = full;
+        if (full) preview.hide(), preview.a.jump(0), preview.step(0);
         ShowWindow(hwnd, full ? SW_HIDE : SW_SHOWNA);
     }
 }
 void Bar::refresh() {
     HWND f = GetForegroundWindow();
     if (f != hwnd && f != scene.front) scene.front = f, dirty = true;
-    if (refreshApps(scene.apps, hwnd, wic.p, iconPx())) dirty = true;
+    if (refreshApps(scene.apps, hwnd, wic.p, iconPx())) {
+        dirty = true;
+        if (preview.want) {
+            // A window came or went while its picture was showing.
+            App* a = find(preview.key);
+            std::wstring was = hoverKey;
+            hoverKey = preview.key;
+            if (a && !a->gone && (!a->windows.empty() || preview.tiles.empty())) openPreview();
+            else preview.hide();
+            hoverKey = was;
+        }
+    }
 }
 
 static void combo(WORD key) {
@@ -275,6 +294,9 @@ static void setAutostart(bool on) {
     RegSetKeyValueW(HKEY_CURRENT_USER, RUN, L"WinGlass", REG_SZ, v.c_str(), (DWORD)(v.size() + 1) * 2);
 }
 void Bar::menu(int what) {
+    preview.hide();
+    KillTimer(hwnd, HOVER);
+    dirty = true;
     bool app = what >= 0 && what < (int)scene.apps.size();
     std::wstring key = app ? scene.apps[what].key : L"";
     HMENU m = CreatePopupMenu();
@@ -299,7 +321,7 @@ void Bar::menu(int what) {
     // The list may have changed while the menu was open.
     auto it = std::find_if(scene.apps.begin(), scene.apps.end(), [&](const App& a) { return a.key == key; });
     if (r == M_REPLACE) setReplace(!set.replace);
-    else if (r >= M_GLASS && r < M_GLASS + 3) writeInt(L"glass", set.glass = r - M_GLASS), glass();
+    else if (r >= M_GLASS && r < M_GLASS + 3) writeInt(L"glass", set.glass = r - M_GLASS), style();
     else if (r == M_AUTOSTART) setAutostart(!autostart());
     else if (r == M_QUIT) DestroyWindow(hwnd);
     else if (r == M_NEW && it != scene.apps.end()) it->hop.v = 190, startApp(*it);
@@ -326,23 +348,46 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         bar.scene.inside = true;
         bar.scene.mouseX = GET_X_LPARAM(l) / bar.scale;
+        if (bar.scene.pressed >= 0 && bar.scene.pressed < (int)bar.scene.apps.size() && w & MK_LBUTTON && std::fabs(bar.scene.mouseX - bar.downX) > 6) {
+            bar.scene.drag = bar.scene.apps[bar.scene.pressed].key;
+            bar.scene.pressed = Scene::NONE;
+        }
+        bar.hovering();
         bar.dirty = true;
         return 0;
     }
     case WM_MOUSELEAVE:
         bar.scene.inside = false;
         bar.scene.pressed = Scene::NONE;
+        bar.hoverKey.clear();
+        KillTimer(h, HOVER);
+        if (bar.preview.want) SetTimer(h, UNHOVER, 220, nullptr);
         bar.dirty = true;
         return 0;
     case WM_LBUTTONDOWN:
-        bar.scene.pressed = bar.scene.hit(GET_X_LPARAM(l) / bar.scale);
+        bar.downX = GET_X_LPARAM(l) / bar.scale;
+        bar.scene.pressed = bar.scene.hit(bar.downX);
+        KillTimer(h, HOVER);
+        bar.preview.hide();
+        SetCapture(h);
         bar.dirty = true;
         return 0;
     case WM_LBUTTONUP: {
-        int on = bar.scene.hit(GET_X_LPARAM(l) / bar.scale);
-        if (on != Scene::NONE && on == bar.scene.pressed) bar.click(on);
+        int on = bar.scene.hit(GET_X_LPARAM(l) / bar.scale), was = bar.scene.pressed;
         bar.scene.pressed = Scene::NONE;
         bar.dirty = true;
+        bool dragged = !bar.scene.drag.empty();
+        bar.drop(true);
+        ReleaseCapture();
+        if (!dragged && on != Scene::NONE && on == was) bar.click(on);
+        return 0;
+    }
+    case WM_CAPTURECHANGED: bar.drop(false); return 0;
+    case WM_MOUSEWHEEL: {
+        // Fine wheels and touchpads send parts of a step.
+        static int rest;
+        rest += GET_WHEEL_DELTA_WPARAM(w);
+        if (int n = rest / WHEEL_DELTA) rest -= n * WHEEL_DELTA, bar.scroll(n);
         return 0;
     }
     case WM_MBUTTONUP: {
@@ -353,6 +398,16 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_RBUTTONUP: bar.menu(bar.scene.hit(GET_X_LPARAM(l) / bar.scale)); return 0;
     case WM_REFRESH: SetTimer(h, SETTLE, 40, nullptr); return 0;
     case WM_TIMER:
+        if (w == HOVER || w == UNHOVER || w == QUIET) {
+            KillTimer(h, w);
+            POINT p;
+            GetCursorPos(&p);
+            if (w == HOVER) bar.openPreview();
+            else if (w == QUIET) bar.scene.volumeA.to = 0;
+            else if (WindowFromPoint(p) != bar.preview.hwnd && bar.hoverKey.empty()) bar.preview.hide();
+            bar.dirty = true;
+            return 0;
+        }
         if (w == SETTLE) KillTimer(h, SETTLE);
         bar.refresh();
         bar.checkFullscreen();
@@ -364,6 +419,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_DISPLAYCHANGE:
     case WM_DPICHANGED:
         bar.scale = GetDpiForWindow(h) / 96.f;
+        bar.preview.hide();
         bar.graphics();
         if (bar.docked) bar.dock(true);
         bar.last = {};
@@ -381,8 +437,47 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
+static LRESULT CALLBACK previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    Preview& p = bar.preview;
+    switch (m) {
+    case WM_NCCALCSIZE: return 0;
+    case WM_NCACTIVATE: return DefWindowProcW(h, m, TRUE, -1);
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_ERASEBKGND: return 1;
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0};
+        TrackMouseEvent(&t);
+        KillTimer(bar.hwnd, UNHOVER);
+        int on = p.hit(GET_X_LPARAM(l), GET_Y_LPARAM(l), nullptr);
+        if (on != p.hover) p.hover = on, bar.dirty = true;
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        p.hover = -1;
+        bar.dirty = true;
+        SetTimer(bar.hwnd, UNHOVER, 220, nullptr);
+        return 0;
+    case WM_MBUTTONUP:
+    case WM_LBUTTONUP: {
+        bool close;
+        int on = p.hit(GET_X_LPARAM(l), GET_Y_LPARAM(l), &close);
+        if (on < 0) return 0;
+        HWND v = p.tiles[on].window;
+        if (close || m == WM_MBUTTONUP) {
+            PostMessageW(v, WM_CLOSE, 0, 0);
+        } else {
+            if (IsIconic(v)) ShowWindowAsync(v, SW_RESTORE);
+            SetForegroundWindow(v);
+            p.hide();
+            bar.dirty = true;
+        }
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
 static void CALLBACK noticed(HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG, DWORD, DWORD) {
-    if (object == OBJID_WINDOW && w && w != bar.hwnd && bar.hwnd) PostMessageW(bar.hwnd, WM_REFRESH, 0, 0);
+    if (object == OBJID_WINDOW && w && w != bar.hwnd && w != bar.preview.hwnd && bar.hwnd) PostMessageW(bar.hwnd, WM_REFRESH, 0, 0);
 }
 
 // ---- a picture of the bar, for tests and the README
@@ -454,10 +549,13 @@ static int run(HINSTANCE inst) {
     c.lpszClassName = L"WinGlassBar";
     RegisterClassExW(&c);
     bar.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, L"WinGlass", WS_POPUP, 0, 0, 100, 56, nullptr, nullptr, inst, nullptr);
-    if (!bar.hwnd) return 1;
+    c.lpfnWndProc = previewProc;
+    c.lpszClassName = L"WinGlassPreview";
+    RegisterClassExW(&c);
+    bar.preview.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, L"WinGlass preview", WS_POPUP, 0, 0, 100, 56, bar.hwnd, nullptr, inst, nullptr);
+    if (!bar.hwnd || !bar.preview.hwnd) return 1;
     bar.scale = GetDpiForWindow(bar.hwnd) / 96.f;
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), bar.wic.pv());
-    if (SUCCEEDED(hr)) hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, bar.d2d.pv());
     if (SUCCEEDED(hr)) hr = bar.paint.init();
     if (SUCCEEDED(hr)) hr = bar.graphics();
     if (FAILED(hr)) {
@@ -466,10 +564,12 @@ static int run(HINSTANCE inst) {
         if (!GetEnvironmentVariableW(L"WINGLASS_TEST", nullptr, 0)) MessageBoxW(nullptr, t, L"WinGlass", MB_ICONERROR);
         return 1;
     }
-    bar.glass();
+    bar.style();
     SendMessageW(bar.hwnd, WM_NCACTIVATE, TRUE, 0);
+    SendMessageW(bar.preview.hwnd, WM_NCACTIVATE, TRUE, 0);
     bar.scene.apps = pinnedApps(bar.wic.p, bar.iconPx());
     bar.refresh();
+    sortApps(bar.scene.apps);
     if (readInt(L"replace", 0)) bar.setReplace(true);
     bar.scene.width.x = 180;
     bar.placeWindow();
@@ -501,7 +601,7 @@ static int run(HINSTANCE inst) {
             was = now;
             bar.dirty = false;
             bar.frame(dt);
-            moving = !bar.scene.still();
+            moving = !bar.scene.still() || !bar.preview.still();
         } else {
             moving = false;
             WaitMessage(); // nothing moves, nothing runs
