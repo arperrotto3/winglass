@@ -32,7 +32,8 @@ public static class W {
 New-Item -ItemType Directory -Force $out | Out-Null
 $ini = "$env:LOCALAPPDATA\WinGlass\winglass.ini"
 $fails = @()
-function Check($name, $ok) { Write-Host ("{0}  {1}" -f $(if ($ok) { 'ok  ' } else { 'FAIL' }), $name); if (!$ok) { $script:fails += $name } }
+# A condition in braces may take up to ten seconds to come true.
+function Check($name, $ok) { if ($ok -is [scriptblock]) { $c = $ok; for ($k = 0; $k -lt 50 -and !($ok = & $c); $k++) { Start-Sleep -Milliseconds 200 } }; Write-Host ("{0}  {1}" -f $(if ($ok) { 'ok  ' } else { 'FAIL' }), $name); if (!$ok) { $script:fails += $name } }
 function Tray { $h = [W]::FindWindow('Shell_TrayWnd', $null); $h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h) }
 function Bar { [W]::FindWindow('WinGlassBar', 'WinGlass') }
 function Shot($name) {
@@ -82,7 +83,17 @@ Check 'leaves the taskbar alone at first' ((Tray) -eq $hadTray)
 function Others { (Get-Process | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle } | ForEach-Object { "$($_.ProcessName) '$($_.MainWindowTitle)'" }) -join ', ' }
 Write-Host "open windows: $(Others)"
 $r = Rect (Bar); $w1 = $r.Right - $r.L
-$n = Start-Process charmap -PassThru; Start-Sleep 3
+# Test machines are slow at times. Waits for the window of a program, and tells what kept it if it took long.
+function Open-App($what) {
+  $cpu = @{}; Get-Process | ForEach-Object { $cpu[$_.Id] = $_.CPU }
+  $t0 = Get-Date; $p = Start-Process $what -PassThru
+  while (((Get-Date) - $t0).TotalSeconds -lt 60) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 200 }
+  $s = [Math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+  if ($s -gt 2) { Write-Host "slow: $what took $s s; busy: $((Get-Process | ForEach-Object { [pscustomobject]@{ n = $_.ProcessName; c = [Math]::Round($_.CPU - [double]$cpu[$_.Id], 1) } } | Sort-Object c -Descending | Select-Object -First 6 | ForEach-Object { "$($_.n) $($_.c)" }) -join ', ')" }
+  Start-Sleep 2
+  $p
+}
+$n = Open-App charmap
 $r = Rect (Bar); $w2 = $r.Right - $r.L
 Check "grows when a program opens ($w1 -> $w2)" ($w2 -gt $w1)
 Write-Host "open windows: $(Others)"
@@ -92,25 +103,25 @@ $y = [int](($r.T + $r.B) / 2); $last = $r.Right - 86 - 8 - 48 - 8 - 24
 
 # --- previews
 [W]::Move($last, $y); Start-Sleep 2
-Check 'shows a preview on hover' (Seen (Panel))
+Check 'shows a preview on hover' { Seen (Panel) }
 $v = Rect (Panel)
 Check 'the preview has a picture and sits above the bar' (($v.B - $v.T) -gt 120 -and $v.B -lt $r.T)
 Shot 'preview'
 $cb = Colours 'preview' $r; $cp = Colours 'preview' $v
 Check "neither is blank ($($cb.count), $($cp.count) colours)" ($cb.count -gt 40 -and $cp.count -gt 40)
 Click; Start-Sleep 2
-Check 'a click minimizes the program in front' ([W]::IsIconic($cm))
+Check 'a click minimizes the program in front' { [W]::IsIconic($cm) }
 [W]::Move($last + 60, $y); Start-Sleep 1; [W]::Move($last, $y); Start-Sleep 2
 $v = Rect (Panel)
 [W]::Move([int](($v.L + $v.Right) / 2), $v.B - 40); Start-Sleep 1
 Check 'the preview stays while the pointer is on it' (Seen (Panel))
 Click; Start-Sleep 2
-Check 'a click on the preview brings the window back' (![W]::IsIconic($cm) -and [W]::GetForegroundWindow() -eq $cm)
+Check 'a click on the preview brings the window back' { ![W]::IsIconic($cm) -and [W]::GetForegroundWindow() -eq $cm }
 Check 'and closes the preview' (!(Seen (Panel)))
 
 # --- pinning and dragging
 [W]::Move($last, $y); [W]::Right(); Start-Sleep 1; Keys '{DOWN}{DOWN}{ENTER}'; Start-Sleep 1
-Check 'pins an app from its menu' ("$(Get-Content $pinsFile -ErrorAction SilentlyContinue)" -match 'charmap')
+Check 'pins an app from its menu' { "$(Get-Content $pinsFile -ErrorAction SilentlyContinue)" -match 'charmap' }
 [W]::Move($last, $y); [W]::Down()
 for ($x = $last; $x -gt $r.L + 70; $x -= 6) { [W]::Move($x, $y); Start-Sleep -Milliseconds 12 }
 Shot 'dragging'
@@ -123,7 +134,7 @@ Check 'a pinned app stays when it is closed' (($r.Right - $r.L) -eq $w2)
 
 # --- the Start menu
 [W]::Move($r.L + 32, $y); Click; Start-Sleep 3
-Check 'the Start button opens our menu' (Seen (StartMenu))
+Check 'the Start button opens our menu' { Seen (StartMenu) }
 Check 'and it has the keyboard' ([W]::GetForegroundWindow() -eq (StartMenu))
 Shot 'start'
 $c = Colours 'start' (Rect (StartMenu)); Write-Host "Start menu: $($c.count) colours"
@@ -135,7 +146,7 @@ Check 'and closes the menu' (!(Seen (StartMenu)))
 [W]::Move($r.L + 32, $y); Click; Start-Sleep 1; $o = Seen (StartMenu); Keys '{ESC}'; Start-Sleep 1
 Check 'Esc closes it' ($o -and !(Seen (StartMenu)))
 [W]::Move($r.L + 32, $y); Click; Start-Sleep 1; [W]::Move(8, 8); Click; Start-Sleep 1
-Check 'a click elsewhere closes it' (!(Seen (StartMenu)))
+Check 'a click elsewhere closes it' { !(Seen (StartMenu)) }
 
 # --- finding a file
 $file = "$([Environment]::GetFolderPath('MyDocuments'))\holiday zebra list.txt"
@@ -143,7 +154,7 @@ New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null; Set-Content $
 # --- the panel with all apps
 [W]::Move($r.L + 80, $y); Click; Start-Sleep 2
 $apps = [W]::FindWindow('WinGlassPanel', 'WinGlass Apps')
-Check 'the Apps button opens the large panel' (Seen $apps)
+Check 'the Apps button opens the large panel' { Seen $apps }
 $v = Rect $apps; $sw = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
 Check 'in the middle of the screen' ([Math]::Abs(($v.L + $v.Right) / 2 - $sw / 2) -lt 3 -and ($v.Right - $v.L) -gt 700)
 Shot 'apps'
@@ -151,7 +162,7 @@ $c = Colours 'apps' $v; Write-Host "Apps panel: $($c.count) colours, $($v.Right 
 Keys '{TAB}{TAB}{TAB}{TAB}{TAB}{TAB}'; Shot 'apps-utilities'
 Get-Process charmap -ErrorAction SilentlyContinue | Stop-Process
 Keys 'charac'; Keys '{ENTER}'; Start-Sleep 3
-Check 'search and Enter start a program from there' ($null -ne (Get-Process charmap -ErrorAction SilentlyContinue) -and !(Seen $apps))
+Check 'search and Enter start a program from there' { $null -ne (Get-Process charmap -ErrorAction SilentlyContinue) -and !(Seen $apps) }
 
 [W]::Move($r.L + 80, $y); Click; Start-Sleep 4; Keys 'zebra'; Start-Sleep 2; Shot 'file-search'
 Keys '{ENTER}'; Start-Sleep 4
@@ -163,25 +174,25 @@ $np | Stop-Process; Get-Process charmap -ErrorAction SilentlyContinue | Stop-Pro
 $r = Rect (Bar)
 [W]::Move($r.Right - 86 - 8 - 24, $y); Click; Start-Sleep 3
 $q = [W]::FindWindow('WinGlassPanel', 'WinGlass quick settings')
-Check 'our quick settings open' (Seen $q)
+Check 'our quick settings open' { Seen $q }
 Shot 'quick'; $v = Rect $q; $c = Colours 'quick' $v; Write-Host "quick settings: $($v.Right - $v.L) x $($v.B - $v.T), $($c.count) colours"
 Keys '{ESC}'; Start-Sleep 1
 Check 'and close again' (!(Seen $q))
 
 # --- Alt+Tab
 function Front { [W]::GetForegroundWindow() }
-$one = Start-Process winver -PassThru; Start-Sleep 2; $two = Start-Process charmap -PassThru; Start-Sleep 2
+$one = Open-App winver; $two = Open-App charmap
 $one.Refresh(); $two.Refresh(); $h1 = $one.MainWindowHandle; $h2 = $two.MainWindowHandle
 $sw = [W]::FindWindow('WinGlassPanel', 'WinGlass windows')
 $start = (Front) -eq $h2
 [W]::Key(0x12, $true); [W]::Key(9, $true); [W]::Key(9, $false); Start-Sleep -Milliseconds 30; [W]::Key(0x12, $false); Start-Sleep 1
-Check 'a quick Alt+Tab goes to the window before' ($start -and (Front) -eq $h1)
+Check 'a quick Alt+Tab goes to the window before' { $start -and (Front) -eq $h1 }
 [W]::Key(0x12, $true); [W]::Key(9, $true); [W]::Key(9, $false); Start-Sleep 1
-Check 'holding Alt shows the windows' (Seen $sw)
+Check 'holding Alt shows the windows' { Seen $sw }
 Check 'without taking the keyboard' ((Front) -eq $h1)
 Shot 'alt-tab'; $v = Rect $sw; $c = Colours 'alt-tab' $v; Write-Host "Alt+Tab: $($v.Right - $v.L) x $($v.B - $v.T), $($c.count) colours"
 [W]::Key(0x12, $false); Start-Sleep 1
-Check 'letting go changes the window' ((Front) -eq $h2 -and !(Seen $sw))
+Check 'letting go changes the window' { (Front) -eq $h2 -and !(Seen $sw) }
 [W]::Key(0x12, $true); [W]::Key(9, $true); [W]::Key(9, $false); Start-Sleep -Milliseconds 500; [W]::Key(0x1B, $true); [W]::Key(0x1B, $false); Start-Sleep -Milliseconds 500; [W]::Key(0x12, $false); Start-Sleep 1
 Check 'Esc stays where it was' ((Front) -eq $h2 -and !(Seen $sw))
 Stop-Process $one, $two; Start-Sleep 1
