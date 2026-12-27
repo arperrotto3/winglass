@@ -78,10 +78,13 @@ Start-Sleep 3
 Check 'keeps running' (!$app.HasExited)
 Check 'shows its bar' (Seen (Bar))
 Check 'leaves the taskbar alone at first' ((Tray) -eq $hadTray)
+function Others { (Get-Process | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle } | ForEach-Object { "$($_.ProcessName) '$($_.MainWindowTitle)'" }) -join ', ' }
+Write-Host "open windows: $(Others)"
 $r = Rect (Bar); $w1 = $r.Right - $r.L
 $n = Start-Process charmap -PassThru; Start-Sleep 3
 $r = Rect (Bar); $w2 = $r.Right - $r.L
 Check "grows when a program opens ($w1 -> $w2)" ($w2 -gt $w1)
+Write-Host "open windows: $(Others)"
 $n.Refresh(); $cm = $n.MainWindowHandle
 # From the right: clock 86 + margin 8, quick settings 48, gap 8, then the newest app.
 $y = [int](($r.T + $r.B) / 2); $last = $r.Right - 86 - 8 - 48 - 8 - 24
