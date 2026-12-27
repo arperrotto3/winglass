@@ -128,9 +128,11 @@ void Shared::trays() {
                 now.push_back(k);
                 break;
             }
-        b->scene.tray.swap(now);
+        auto& was = b->scene.tray;
+        bool same = was.size() == now.size() && b->scene.chevron != icons.empty() && std::equal(was.begin(), was.end(), now.begin(), [](const Kept& x, const Kept& y) { return x.key == y.key && x.serial == y.serial; });
+        was.swap(now);
         b->scene.chevron = !icons.empty();
-        b->dirty = true;
+        if (!same) b->dirty = true;
     }
     if (tray.want) tray.update();
     // For the tests: what is there, one line each.

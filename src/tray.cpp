@@ -49,8 +49,18 @@ std::wstring programOf(HWND w) {
     CloseHandle(p);
     return ok ? lower(std::wstring(b, n)) : L"?";
 }
+std::vector<BYTE> pixels(IWICBitmap* b) {
+    UINT w = 0, h = 0;
+    b->GetSize(&w, &h);
+    std::vector<BYTE> v(w * h * 4 + 4);
+    v[0] = (BYTE)w;
+    if (FAILED(b->CopyPixels(nullptr, w * 4, w * h * 4, v.data() + 4))) v.clear();
+    return v;
+}
+bool same(IWICBitmap* a, IWICBitmap* b) { return a && b && pixels(a) == pixels(b); }
 // True if this was an icon we know, or know now.
-bool note(const TrayData& d) {
+// Many programs send the same icon again and again; `changed` is only for what can be seen.
+bool note(const TrayData& d, bool& changed) {
     const Note& n = d.note;
     HWND w = reinterpret_cast<HWND>((INT_PTR)(int)n.window);
     bool guid = n.flags & NIF_GUID;
@@ -59,7 +69,7 @@ bool note(const TrayData& d) {
     if (d.message == NIM_DELETE) {
         if (it == icons.end()) return false;
         icons.erase(it);
-        return true;
+        return changed = true;
     }
     if (d.message == NIM_SETVERSION) {
         if (it != icons.end()) it->version = n.version;
@@ -78,21 +88,36 @@ bool note(const TrayData& d) {
         i.key = programOf(w) + L"#" + std::to_wstring(n.id);
         icons.push_back(i);
         it = icons.end() - 1;
+        changed = true;
     }
     if (IsWindow(w)) it->window = w;
     if (n.flags & NIF_MESSAGE) it->callback = n.callback;
-    if (n.flags & NIF_TIP) it->tip = std::wstring(n.tip, wcsnlen(n.tip, 128));
-    if (n.flags & NIF_STATE && n.stateMask & NIS_HIDDEN) it->hidden = n.state & NIS_HIDDEN;
+    if (n.flags & NIF_TIP) {
+        std::wstring t(n.tip, wcsnlen(n.tip, 128));
+        changed |= t != it->tip;
+        it->tip = t;
+    }
+    if (n.flags & NIF_STATE && n.stateMask & NIS_HIDDEN) {
+        bool h = n.state & NIS_HIDDEN;
+        changed |= h != it->hidden;
+        it->hidden = h;
+    }
     if (n.flags & NIF_ICON) {
         // The program may throw its icon away as soon as we answer.
-        it->icon.reset();
-        it->serial = ++serial;
         if (HICON h = CopyIcon(reinterpret_cast<HICON>((INT_PTR)(int)n.icon))) {
             Com<IWICBitmap> raw;
             Com<IWICFormatConverter> c;
             if (wic && SUCCEEDED(wic->CreateBitmapFromHICON(h, raw.put())) && SUCCEEDED(wic->CreateFormatConverter(c.put())) &&
                 SUCCEEDED(c->Initialize(raw.p, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
-                wic->CreateBitmapFromSource(c.p, WICBitmapCacheOnLoad, it->icon.put());
+{
+                Com<IWICBitmap> now;
+                wic->CreateBitmapFromSource(c.p, WICBitmapCacheOnLoad, now.put());
+                if (now && !same(now.p, it->icon.p)) {
+                    it->icon = now;
+                    it->serial = ++serial;
+                    changed = true;
+                }
+            }
             DestroyIcon(h);
         }
     }
@@ -145,12 +170,12 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         auto& c = *reinterpret_cast<COPYDATASTRUCT*>(l);
         HWND to = windowsTray();
         if (c.dwData == 0) return to ? forwardBar(to, w, c) : 0;
-        bool known = false;
+        bool known = false, changed = false;
         if (c.dwData == 1 && c.lpData && c.cbData >= 8 + 24) {
             TrayData d{};
             memcpy(&d, c.lpData, std::min<size_t>(sizeof d, c.cbData));
-            known = note(d);
-            if (known) PostMessageW(tell, message_, 0, 0);
+            known = note(d, changed);
+            if (changed) PostMessageW(tell, message_, 0, 0);
         }
         // Windows refuses an icon that it has already. To the program it was accepted.
         LRESULT r = to ? forward(to, m, w, l) : 0;
