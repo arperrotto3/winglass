@@ -198,6 +198,22 @@ Write-Host ("at rest: {0:n2} % of one core with PC stats, {1:n2} % without, {2:n
 Check 'is quiet at rest' ($busy -lt 6 -and $idle -lt 2)
 Stop-Process $app; Start-Sleep 1
 
+# Ends Explorer and tells after how many seconds its taskbar is back; -1 for never.
+function CrashExplorer {
+  $old = [W]::FindWindow('Shell_TrayWnd', $null)
+  Get-Process explorer | Stop-Process -Force
+  for ($i = 0; $i -lt 240; $i++) {
+    Start-Sleep -Milliseconds 250
+    $h = [W]::FindWindow('Shell_TrayWnd', $null)
+    if ($h -ne [IntPtr]::Zero -and $h -ne $old -and [W]::IsWindowVisible($h)) { return $i / 4 }
+    if ($i -eq 80 -and !(Get-Process explorer -ErrorAction SilentlyContinue)) { Write-Host 'Explorer did not start by itself'; Start-Process explorer }
+  }
+  Write-Host "Explorer processes: $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count), window $h (old $old)"
+  -1
+}
+$alone = -1
+if ($hadTray) { $alone = CrashExplorer; Write-Host "Explorer alone is back after $alone s"; Start-Sleep 5 }
+
 # --- icons of the notification area. The program with the icon is there before us.
 $log = "$out\icon.txt"; $list = "$env:LOCALAPPDATA\WinGlass\trays.txt"
 $ic = Start-Process pwsh -ArgumentList '-NoProfile', '-STA', '-File', "`"$PSScriptRoot\icon.ps1`"", '-log', "`"$log`"" -PassThru -WindowStyle Hidden
@@ -226,10 +242,9 @@ Check 'the program hears the clicks' ($got -match 'Left' -and $got -match 'Right
 $r2 = Rect (Bar)
 Check 'middle click keeps it on the bar' (($r2.Right - $r2.L) -ge $r.Right - $r.L + 28)
 if ($hadTray) {
-  Get-Process explorer | Stop-Process -Force
-  for ($i = 0; $i -lt 30 -and !(Tray); $i++) { Start-Sleep 1; if ($i -eq 12 -and !(Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer } }
-  Start-Sleep 4
-  Check "the taskbar survives a crash of Explorer ($i s)" (Tray)
+  $s = CrashExplorer
+  Check "the taskbar survives a crash of Explorer ($s s with us, $alone s without)" ($s -ge 0)
+  Start-Sleep 3
   Check 'and so do we' (!$app.HasExited -and (Seen (Bar)))
   Check 'with the icon' ("$(Get-Content $list)" -match 'Test icon two')
 }
