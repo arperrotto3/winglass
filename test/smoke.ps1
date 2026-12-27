@@ -324,6 +324,7 @@ if ($hadTray) {
   Check 'and keeps it hidden' (!(Tray))
   Stop-Process $app -Force; Start-Sleep 3
   Check 'taskbar is back after a crash' (Tray)
+  Check 'and does not hide itself from now on' ([W]::Ask() -eq $before)
 }
 Remove-Item $list, $ini, $pinsFile, "$claude\plan-usage-history.json" -ErrorAction SilentlyContinue
 if ($fails) { Write-Host "failed: $($fails -join '; ')"; exit 1 }

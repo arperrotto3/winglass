@@ -70,7 +70,7 @@ function Kept { try { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Curren
 $began = Get-Date
 function Say($t) { Write-Host "stress $t" }
 function State { "$([W]::Trays()) answer: $([W]::Ask()) kept: $(Kept) explorers: $((Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',')" }
-$base = [W]::Ask(); Say "start: $(State)"
+$base = [W]::Ask(); $kept0 = Kept; Say "start: $(State)"
 # Seconds until Windows answers as at the start and goes on doing so for two seconds; -1 for never.
 function Settle($most) {
   $since = $null; $t0 = Get-Date
@@ -99,11 +99,19 @@ foreach ($tray in 1, 0) {
     Setup 'replace=1', "tray=$tray"
     $app = Start-Process $exe -PassThru; Start-Sleep 4
     if (Tray) { Say "   NOT HIDDEN: $(State)" }
+    if ((Kept) -ne $kept0) { Say "   written down wrongly: $(State)" }
+    if ($round % 2) {
+      Get-Process explorer | Stop-Process -Force; Start-Sleep 8
+      if (Tray) { Say "   NOT HIDDEN after a crash: $(State)" }
+    }
     Stop-Process $app -Force; Start-Sleep 3
-    if ([W]::Ask() -ne $base) { Say "   left behind: $(State)" }
+    if ([W]::Ask() -ne $base -or (Kept) -ne $kept0) { Say "   left behind: $(State)" }
     if (!(Tray)) { Say "   NOT BACK: $(State)" }
   }
 }
+# Both at once: only the watcher is left, and there is no taskbar when it wakes up.
+Setup 'replace=1'; $app = Start-Process $exe -PassThru; Start-Sleep 5
+Get-Process explorer | Stop-Process -Force; Stop-Process $app -Force; $s = Settle 15; Say "both crashed together: settled after $s s"
 Say "end: $(State)"
 Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $began; ProviderName = 'Application Error' } -ErrorAction SilentlyContinue | ForEach-Object { Say "crash: $(($_.Message -split "`n" | Select-Object -First 5) -join ' ')" }
 exit 0
