@@ -1,0 +1,26 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -A x64
+      - run: cmake --build build --config Release
+      - run: test/smoke.ps1 -exe "$PWD\build\Release\winglass.exe" -out "$PWD\shots"
+        shell: pwsh
+        timeout-minutes: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-pictures
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winglass
+          path: build/Release/winglass.exe
