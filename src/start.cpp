@@ -1,6 +1,9 @@
 // The Start menu: every installed program, a search, and the power buttons.
 #include "app.h"
+#include "files.h"
 #include <algorithm>
+#include <map>
+#include <atomic>
 #include <mutex>
 #include <powrprof.h>
 #include <shlobj.h>
@@ -18,6 +21,31 @@ static const wchar_t* POWER[] = {L"Settings", L"Lock", L"Sleep", L"Restart", L"S
 static std::mutex lock;
 static std::vector<std::shared_ptr<StartItem>> found;
 static bool busy;
+
+// Pictures for the files that were found, one after the other. A new search makes the old one stop.
+static std::atomic<unsigned> round_{0};
+static void picture(std::vector<std::shared_ptr<StartItem>> list) {
+    unsigned mine = ++round_;
+    if (list.empty()) return;
+    std::thread([mine, list] {
+        Sleep(60); // somebody may still be typing
+        if (mine != round_ || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+        {
+            Com<IWICImagingFactory> wic;
+            CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), wic.pv());
+            for (auto& i : list) {
+                if (!wic || mine != round_) break;
+                Com<IWICBitmap> b = loadIcon(wic.p, i->launch, 96);
+                {
+                    std::lock_guard<std::mutex> g(lock);
+                    i->icon = b;
+                }
+                PostMessageW(app.host, WM_FOUND, 0, 0);
+            }
+        }
+        CoUninitialize();
+    }).detach();
+}
 
 static std::wstring take_(wchar_t* p) {
     std::wstring s = p ? p : L"";
@@ -133,36 +161,75 @@ void StartMenu::filter() {
     std::wstring q = lower(query);
     while (!q.empty() && q.back() == L' ') q.pop_back();
     shown.clear();
-    sug = 0;
-    for (auto& i : all) if ((!kind || i->kind == kind) && (q.empty() || fits(lower(i->name), q))) shown.push_back(i);
-    if (!q.empty()) {
-        std::stable_sort(shown.begin(), shown.end(), [&](auto& a, auto& b) { return fits(lower(a->name), q) > fits(lower(b->name), q); });
-    } else if (big) {
-        std::stable_sort(shown.begin(), shown.end(), [](auto& a, auto& b) { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a->name.c_str(), -1, b->name.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN; });
-        if (!kind) {
-            // First what is used most, then what is pinned.
-            std::vector<std::shared_ptr<StartItem>> best;
-            for (int turn = 0; turn < 2; turn++)
-                for (auto& i : all)
-                    if ((int)best.size() < cols && (turn ? isPinned(i->key, i->id) : i->used > 0) && std::find(best.begin(), best.end(), i) == best.end()) best.push_back(i);
-            sug = (int)best.size();
-            shown.insert(shown.begin(), best.begin(), best.end());
+    parts.clear();
+    auto part = [&](const wchar_t* title, std::vector<std::shared_ptr<StartItem>>& items) {
+        if (items.empty()) return;
+        Part p{title, (int)shown.size(), (int)items.size(), 0, title ? HEAD : 0};
+        if (!parts.empty()) {
+            auto& last = parts.back();
+            int rows = (last.count + cols - 1) / cols;
+            p.row = last.row + rows;
+            p.y += last.y + rows * ch;
         }
+        parts.push_back(p);
+        shown.insert(shown.end(), items.begin(), items.end());
+    };
+    std::vector<std::shared_ptr<StartItem>> list, best, files;
+    for (auto& i : all) if ((!kind || i->kind == kind) && (q.empty() || fits(lower(i->name), q))) list.push_back(i);
+    if (!q.empty()) {
+        std::stable_sort(list.begin(), list.end(), [&](auto& a, auto& b) { return fits(lower(a->name), q) > fits(lower(b->name), q); });
+        if (!kind) {
+            for (auto& h : findFiles(q, cols * 2)) {
+                // Whoever was found a letter ago keeps the picture.
+                std::shared_ptr<StartItem> f;
+                for (auto& o : fileItems) if (o->launch == h.path) f = o;
+                if (!f) {
+                    f = std::make_shared<StartItem>();
+                    f->name = h.name;
+                    f->launch = f->key = f->id = h.path;
+                    f->kind = -1;
+                }
+                files.push_back(f);
+            }
+            fileItems = files;
+            std::vector<std::shared_ptr<StartItem>> bare;
+            {
+                std::lock_guard<std::mutex> g(lock);
+                for (auto& f : files) if (!f->icon) bare.push_back(f);
+            }
+            picture(bare);
+        }
+        part(files.empty() ? nullptr : L"Apps", list);
+        part(L"Files", files);
+    } else if (big && !kind) {
+        // First what is used most, then what is pinned.
+        for (int turn = 0; turn < 2; turn++)
+            for (auto& i : all)
+                if ((int)best.size() < cols && (turn ? isPinned(i->key, i->id) : i->used > 0) && std::find(best.begin(), best.end(), i) == best.end()) best.push_back(i);
+        part(L"Suggestions", best);
+    }
+    if (q.empty()) {
+        if (big) std::stable_sort(list.begin(), list.end(), [](auto& a, auto& b) { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a->name.c_str(), -1, b->name.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN; });
+        part(best.empty() ? nullptr : L"All apps", list);
     }
     selected = std::clamp(selected, 0, std::max(0, (int)shown.size() - 1));
     scroll.to = std::clamp(scroll.to, 0.f, most());
     dirty = true;
 }
 void StartMenu::where(int i, int& row, int& col) const {
-    int j = i < sug ? i : i - sug;
-    row = j / cols + (sug && i >= sug);
-    col = j % cols;
+    row = col = 0;
+    for (auto& p : parts) if (i >= p.first) row = p.row + (i - p.first) / cols, col = (i - p.first) % cols;
 }
 int StartMenu::index(int row, int col) const {
-    if (sug && row <= 0) return std::clamp(col, 0, sug - 1);
-    return std::clamp((row - (sug > 0)) * cols + col + sug, 0, std::max(0, (int)shown.size() - 1));
+    int i = 0;
+    for (auto& p : parts) if (row >= p.row) i = p.first + std::min((row - p.row) * cols + col, p.count - 1);
+    return i;
 }
-float StartMenu::rowY(int row) const { return row * ch + (sug ? HEAD * (row ? 2 : 1) : 0); }
+float StartMenu::rowY(int row) const {
+    float y = 0;
+    for (auto& p : parts) if (row >= p.row) y = p.y + (row - p.row) * ch;
+    return y;
+}
 D2D1_RECT_F StartMenu::chip(int i) const {
     float w = (W - SIDE * 2) / KINDN;
     return RectF(SIDE + i * w + 2, 65, SIDE + (i + 1) * w - 2, 94);
@@ -179,6 +246,7 @@ void StartMenu::toggle(Bar& from) {
     W = cols * cw + SIDE * 2;
     H = big ? 640 : top + ch * 5 + foot + 6;
     open(from, big ? (from.area.right - from.area.left) / from.scale / 2 : from.centreOf(W / 2 - 4));
+    readFiles(app.host, WM_FOUND);
     if (GetTickCount64() - scanned > 60000) scan(); // something may have been installed
 }
 D2D1_RECT_F StartMenu::cell(int i) const {
@@ -208,15 +276,17 @@ void StartMenu::show(int i) {
     int row, col;
     where(selected, row, col);
     float y = rowY(row), room = H - top - foot;
-    if (sug && !row) y = 0; // with the heading above
+    for (auto& p : parts) if (p.title && p.row == row) y -= HEAD; // with the heading above
     scroll.to = std::clamp(scroll.to, std::min(y, rowY(row) + ch - room), y);
     scroll.to = std::clamp(scroll.to, 0.f, most());
 }
 void StartMenu::run(int i) {
     if (i >= 0 && i < (int)shown.size()) {
         auto& n = *shown[i];
-        n.used++;
-        WritePrivateProfileStringW(L"used", n.id.c_str(), std::to_wstring(n.used).c_str(), dataFile(L"winglass.ini").c_str());
+        if (n.kind >= 0) {
+            n.used++;
+            WritePrivateProfileStringW(L"used", n.id.c_str(), std::to_wstring(n.used).c_str(), dataFile(L"winglass.ini").c_str());
+        }
         ::start(n.launch);
         for (auto& b : app.bars) for (auto& a : b->scene.apps) if (a.key == n.key || a.id == n.id) a.hop.v = 190, b->dirty = true;
         close();
@@ -256,7 +326,7 @@ void StartMenu::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) 
     dc->DrawEllipse(Ellipse({SIDE + 20, 34}, 5.5f, 5.5f), white(.7f), 1.6f);
     dc->DrawLine({SIDE + 24, 38}, {SIDE + 28, 42}, white(.7f), 1.6f);
     auto tr = RectF(SIDE + 40, 16, W - SIDE - 12, 56);
-    text(query.empty() ? L"Search your apps" : query, p.title.p, tr, query.empty() ? .5f : 1);
+    text(query.empty() ? L"Search your apps and files" : query, p.title.p, tr, query.empty() ? .5f : 1);
     Com<IDWriteTextLayout> l;
     DWRITE_TEXT_METRICS m{};
     if (SUCCEEDED(p.write->CreateTextLayout(query.c_str(), (UINT32)query.size(), p.title.p, 500, 40, l.put()))) l->GetMetrics(&m);
@@ -264,15 +334,12 @@ void StartMenu::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) 
 
     dc->PushAxisAlignedClip(RectF(0, top - 4, W, H - foot), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     if (shown.empty()) {
-        text(all.empty() ? L"Looking for your apps\x2026" : L"No app found. Press Enter to search the web.", p.label.p, RectF(0, top, W, top + 120), .75f);
+        text(all.empty() ? L"Looking for your apps\x2026" : L"Nothing found. Press Enter to search the web.", p.label.p, RectF(0, top, W, top + 120), .75f);
     } else {
         float x = selX.x, y = top + selY.x - scroll.x;
         dc->FillRoundedRectangle(RoundedRect(RectF(x + 3, y + 2, x + cw - 3, y + ch - 2), 9, 9), white(.15f));
     }
-    if (sug) {
-        text(L"Suggestions", p.title.p, RectF(SIDE + 8, top - scroll.x, W, top + HEAD - scroll.x), .6f);
-        text(L"All apps", p.title.p, RectF(SIDE + 8, top + HEAD + ch - scroll.x, W, top + HEAD * 2 + ch - scroll.x), .6f);
-    }
+    for (auto& q : parts) if (q.title) text(q.title, p.title.p, RectF(SIDE + 8, top + q.y - HEAD - scroll.x, W, top + q.y - scroll.x), .6f);
     int over = at(mx, my);
     std::lock_guard<std::mutex> g(lock);
     for (int i = 0; i < (int)shown.size(); i++) {
@@ -347,15 +414,21 @@ void StartMenu::other() {
     if (i < 0) return;
     selected = i;
     auto n = shown[i];
+    bool file = n->kind < 0;
     bool on = isPinned(n->key, n->id);
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, 1, L"Open");
-    AppendMenuW(m, MF_STRING, 2, on ? L"Unpin from the bar" : L"Pin to the bar");
+    if (file) AppendMenuW(m, MF_STRING, 3, L"Show in folder");
+    else AppendMenuW(m, MF_STRING, 2, on ? L"Unpin from the bar" : L"Pin to the bar");
     POINT p;
     GetCursorPos(&p);
     int r = TrackPopupMenu(m, TPM_RETURNCMD, p.x, p.y, 0, hwnd, nullptr);
     DestroyMenu(m);
     if (r == 1) run(i);
+    if (r == 3) {
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + n->launch + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        close();
+    }
     if (r != 2) return;
     if (on) pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const Pin& q) { return q.key == n->key || q.id == n->id; }), pins.end());
     else pins.push_back({n->key, n->id, n->name, n->launch});

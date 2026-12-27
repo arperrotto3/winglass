@@ -40,6 +40,7 @@ int Scene::hit(float x) const {
     if (x < 0 || x > width.x) return NONE;
     if (x < PAD + CELL) return START;
     if (appsButton && x < PAD + CELL * 2) return APPS;
+    if (update && std::fabs(x - updateX()) <= TRAYW / 2) return UPDATE;
     for (int i = chevron ? -1 : 0; i < (int)tray.size(); i++) if (std::fabs(x - trayX(i)) <= TRAYW / 2) return i < 0 ? CHEVRON : TRAY - i;
     if (x > width.x - PAD - CLOCK_W) return CLOCK;
     if (x > width.x - PAD - CLOCK_W - CELL) return QUICK;
@@ -79,7 +80,8 @@ void Scene::aim() {
     float x = on == START ? startX() : on == QUICK ? quickX() : on == CLOCK ? clockX() : on >= 0 ? apps[on].x : -1;
     if ((on == STATS || on == CLAUDE) && group(on == CLAUDE, gx, gw)) x = gx, wide = gw - 2;
     if (on == APPS) x = gridX();
-    if (on == CHEVRON || on <= TRAY) x = trayX(on == CHEVRON ? -1 : TRAY - on), wide = TRAYW - 2;
+    if (on == UPDATE) x = updateX(), wide = TRAYW - 2;
+    if (on == CHEVRON || (on <= TRAY && on != NONE)) x = trayX(on == CHEVRON ? -1 : TRAY - on), wide = TRAYW - 2;
     if (x >= 0) {
         // The light appears in place, and slides only from one neighbour to the next.
         if (tileA.x < 0.02f && tileA.to == 0) tileX.jump(x), tileW.jump(wide);
@@ -258,6 +260,15 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
     }
     rt->SetTransform(base);
 
+    if (s.update) {
+        // An arrow down into a tray: something new is ready.
+        float x = s.updateX();
+        b->SetColor(ColorF(this->r.x, this->g.x, this->b.x, 1.f));
+        rt->DrawEllipse(Ellipse(Point2F(x, mid), 9.5f, 9.5f), b.p, 1.7f);
+        rt->DrawLine(Point2F(x, mid - 5), Point2F(x, mid + 4), b.p, 1.7f);
+        rt->DrawLine(Point2F(x - 3.5f, mid + 1), Point2F(x, mid + 4.5f), b.p, 1.7f);
+        rt->DrawLine(Point2F(x + 3.5f, mid + 1), Point2F(x, mid + 4.5f), b.p, 1.7f);
+    }
     if (s.chevron) {
         float x = s.trayX(-1), up = s.pressed == Scene::CHEVRON ? 1.f : 0.f;
         rt->DrawLine(Point2F(x - 5, mid + 2 - up), Point2F(x, mid - 3 - up), white(.85f), 1.8f);

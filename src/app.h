@@ -4,6 +4,8 @@
 #include "paint.h"
 #include "preview.h"
 #include "tray.h"
+#include "update.h"
+#include "volume.h"
 #include "wallpaper.h"
 #include <memory>
 
@@ -14,6 +16,9 @@ struct Settings {
     bool stats = true, claude = true;
     bool appsButton = true, tray = true;
     bool ownStart = true;   // our Start menu instead of the one of Windows
+    bool ownQuick = true;   // our quick settings
+    bool altTab = true;     // our Alt+Tab
+    bool updates = true;    // look for new versions once a day
     bool winKey = false;    // and also for the Windows key
     int glass = 0;
     float size = 1, tint = .4f, bounce = .4f, magnify = .32f;
@@ -62,6 +67,8 @@ struct Panel {
     HWND hwnd = nullptr;
     Surface surface;
     float W = 0, H = 0, scale = 1;
+    bool passive = false; // never takes the keyboard, and does not close by itself
+    float tall = 0;       // the height it may grow to while it is open
     bool centred = false; // in the middle of the screen instead of above the bar
     Spring a{0, 420, 36};
     bool want = false, dirty = false, down = false;
@@ -80,6 +87,7 @@ protected:
     virtual void paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) = 0;
     virtual void press() {}
     virtual void drag() {}
+    virtual void moved() {}
     virtual void release() {}
     virtual void other() {} // the right button
     virtual void middle() {}
@@ -93,14 +101,17 @@ struct StartItem {
     std::wstring name, id, key, launch;
     Com<IWICBitmap> icon;
     Com<ID2D1Bitmap> bitmap;
-    int used = 0, kind = 0;
+    int used = 0, kind = 0; // -1: a file
 };
 // Two of them: the menu above the Start button, and the large one with all apps in the middle of the screen.
 struct StartMenu : Panel {
+    struct Part { const wchar_t* title; int first, count, row; float y; }; // one under the other, each from a new row
+    std::vector<Part> parts;
+    std::vector<std::shared_ptr<StartItem>> fileItems;
     bool big;
     int cols;
     float cw, ch, top, foot, half;
-    int kind = 0, sug = 0; // the chosen group, and how many suggestions come first
+    int kind = 0; // the chosen group
     explicit StartMenu(bool large);
     std::vector<std::shared_ptr<StartItem>> all, shown;
     std::wstring query;
@@ -149,6 +160,47 @@ protected:
     void middle() override;
     void key(WPARAM k) override { if (k == VK_ESCAPE) close(); }
 };
+struct QuickPanel : Panel {
+    HMONITOR monitor = nullptr;
+    std::vector<SoundOutput> outs;
+    bool hasSound = false, muted = false, fresh = false;
+    int wifi = -1, bluetooth = -1, brightness = -1, active = 0;
+    ULONGLONG radioHold = 0, lightHold = 0;
+    Spring volume{0, 520, 40}, bright{0, 520, 40}, wifiOn{0, 420, 36}, blueOn{0, 420, 36};
+    float yTiles = 0, yVolume = 0, yLight = 0, yOuts = 0;
+    void toggle(Bar& from, float centre);
+    void update();
+protected:
+    D2D1_RECT_F tile(int i) const;
+    bool moving(float dt) override;
+    void paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) override;
+    void press() override;
+    void drag() override;
+    void release() override;
+    void wheel(float n) override;
+    void key(WPARAM k) override { if (k == VK_ESCAPE) close(); }
+};
+struct Switcher : Panel {
+    enum { NEXT = 1, BACK, UP, DOWN, DONE, CANCEL };
+    struct Tile { HWND window; HTHUMBNAIL thumb = nullptr; std::wstring title; Com<IWICBitmap> icon; Com<ID2D1Bitmap> bitmap; };
+    std::vector<Tile> tiles;
+    int selected = 0, cols = 1;
+    bool ready = false; // Alt is held, and a window is chosen
+    float tw = 0, th = 0;
+    Spring selX{0, 520, 40}, selY{0, 520, 40};
+    POINT rested{};
+    Switcher() { passive = centred = true; }
+    void command(int what);
+    void appear();
+    void drop();
+protected:
+    void fill();
+    int at(float x, float y) const;
+    bool moving(float dt) override;
+    void paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) override;
+    void moved() override;
+    void release() override;
+};
 struct SettingsPanel : Panel {
     int active = -1;
     std::vector<Spring> knobs;
@@ -175,6 +227,8 @@ struct Shared {
     Bar* over = nullptr; // whose preview it is
     StartMenu start{false}, apps{true};
     TrayPanel tray;
+    QuickPanel quick;
+    Switcher switcher;
     std::vector<TrayIcon> icons;      // of the notification area, as of now
     std::vector<std::wstring> kept;   // the ones that stay on the bar
     SettingsPanel settings;
@@ -186,7 +240,7 @@ struct Shared {
     void trays();
     void keepTray(const std::wstring& key);
     void closePanels(const Panel* but = nullptr);
-    std::vector<Panel*> panels() { return {&start, &apps, &settings, &tray}; }
+    std::vector<Panel*> panels() { return {&start, &apps, &settings, &tray, &quick, &switcher}; }
     void refresh();
     void scroll(int steps);   // the volume
     HRESULT graphics();
@@ -194,9 +248,11 @@ struct Shared {
 };
 extern Shared app;
 
-enum { TICK = 1, SETTLE, HOVER, UNHOVER, QUIET, SURE };
-const UINT WM_APPBAR = WM_APP + 1, WM_REFRESH = WM_APP + 2, WM_READING = WM_APP + 3, WM_FOUND = WM_APP + 4, WM_WINKEY = WM_APP + 5, WM_TRAY = WM_APP + 6;
+enum { TICK = 1, SETTLE, HOVER, UNHOVER, QUIET, SURE, SWITCH };
+const UINT WM_APPBAR = WM_APP + 1, WM_REFRESH = WM_APP + 2, WM_READING = WM_APP + 3, WM_FOUND = WM_APP + 4, WM_WINKEY = WM_APP + 5, WM_TRAY = WM_APP + 6, WM_QUICK = WM_APP + 7, WM_SWITCH = WM_APP + 8, WM_UPDATE = WM_APP + 9;
 bool autostart();
 void setAutostart(bool on);
 void sendKey(WORD key); // together with the Windows key; 0 for that key alone
-void listenForWin(bool on);
+void listenForKeys(bool win, bool tab);
+void inGame(bool on);     // a game keeps the Alt+Tab of Windows
+void stopSwitching();

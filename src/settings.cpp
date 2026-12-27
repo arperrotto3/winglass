@@ -26,19 +26,37 @@ std::vector<Row> rows() {
         {L"Tray icons", nullptr, 0, 1, &s.tray},
         {L"Bar on every screen", nullptr, 0, 1, &s.allScreens},
         {L"WinGlass Start menu", nullptr, 0, 1, &s.ownStart},
-        {L"Windows key opens it", nullptr, 0, 1, &s.winKey},
+        {L"WinGlass quick settings", nullptr, 0, 1, &s.ownQuick},
+        {L"WinGlass Alt+Tab", nullptr, 0, 1, &s.altTab},
+        {L"Windows key opens Start", nullptr, 0, 1, &s.winKey},
         {L"Hide the Windows taskbar", nullptr, 0, 1, &s.replace},
         {L"Start with Windows", nullptr, 0, 1, nullptr, 2},
+        {L"Look for updates", nullptr, 0, 1, &s.updates},
     };
 }
-const float RH = 36, TOP = 58, SIDE = 20, TRACK = 150;
+const float RH = 36, TOP = 58, SIDE = 20, TRACK = 190, WIDE = 600;
+const int FULL = 5; // so many rows go all the way across; the switches stand in two columns
+D2D1_RECT_F spot(int i) {
+    if (i < FULL) return RectF(0, TOP + i * RH, WIDE, TOP + (i + 1) * RH);
+    int n = i - FULL, row = n / 2;
+    float x = n % 2 * (WIDE / 2), y = TOP + (FULL + row) * RH + 8;
+    return RectF(x, y, x + WIDE / 2, y + RH);
+}
+int spotAt(float x, float y, int n) {
+    for (int i = 0; i < n; i++) {
+        auto r = spot(i);
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
+    }
+    return -1;
+}
+D2D1_RECT_F updateButton() { return RectF(WIDE - SIDE - 260, 16, WIDE - SIDE, 44); }
 }
 
 void SettingsPanel::toggle(Bar& from, float centre) {
     if (want) return close();
     app.closePanels(this);
-    W = 400;
-    H = TOP + RH * rows().size() + 14;
+    W = WIDE;
+    H = spot((int)rows().size() - 1).bottom + 14;
     knobs.clear();
     active = -1;
     open(from, centre);
@@ -62,12 +80,21 @@ void SettingsPanel::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float
     auto white = [&](float o) { b->SetColor(ColorF(1.f, 1.f, 1.f, o * k)); return b; };
     auto accent = [&](float o) { b->SetColor(ColorF(p.r.x, p.g.x, p.b.x, o * k)); return b; };
     dc->DrawText(L"WinGlass", 8, p.head.p, RectF(SIDE, 14, W, 46), white(1));
+    auto u = updateState();
+    std::wstring t = u.state == Update::Looking ? L"Looking for updates\x2026" : u.state == Update::Ready ? L"Update to " + u.version : u.state == Update::Fetching ? L"Updating\x2026" : u.state == Update::Failed ? u.why :
+                     L"Version " WINGLASS_VERSION + std::wstring(u.state == Update::Newest ? L" \x00B7 up to date" : L" \x00B7 check for updates");
+    auto ub = updateButton();
+    if (u.state == Update::Ready) dc->FillRoundedRectangle(RoundedRect(ub, 8, 8), accent(.45f));
+    else if (in(ub, mx, my)) dc->FillRoundedRectangle(RoundedRect(ub, 8, 8), white(.12f));
+    dc->DrawText(t.c_str(), (UINT32)t.size(), p.label.p, ub, white(.85f), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     auto all = rows();
+    int over = spotAt(mx, my, (int)all.size());
     for (size_t i = 0; i < all.size() && i < knobs.size(); i++) {
         auto& r = all[i];
-        float y = TOP + i * RH, c = y + RH / 2, right = W - SIDE, v = knobs[i].x;
-        if (my >= y && my < y + RH && active < 0) dc->FillRoundedRectangle(RoundedRect(RectF(8, y + 1, W - 8, y + RH - 1), 7, 7), white(.06f));
-        dc->DrawText(r.name, lstrlenW(r.name), p.title.p, RectF(SIDE, y, W - 180, y + RH), white(.95f));
+        auto s = spot((int)i);
+        float y = s.top, c = y + RH / 2, right = s.right - SIDE, v = knobs[i].x;
+        if (over == (int)i && active < 0) dc->FillRoundedRectangle(RoundedRect(RectF(s.left + 8, y + 1, s.right - 8, y + RH - 1), 7, 7), white(.06f));
+        dc->DrawText(r.name, lstrlenW(r.name), p.title.p, RectF(s.left + SIDE, y, right - 44, y + RH), white(.95f));
         if (r.value) {
             float l = right - TRACK, x = l + TRACK * std::clamp(v, 0.f, 1.f);
             dc->FillRoundedRectangle(RoundedRect(RectF(l, c - 2, right, c + 2), 2, 2), white(.22f));
@@ -91,7 +118,7 @@ void SettingsPanel::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float
 }
 void SettingsPanel::press() {
     auto all = rows();
-    int i = (int)std::floor((my - TOP) / RH);
+    int i = spotAt(mx, my, (int)all.size());
     active = i >= 0 && i < (int)all.size() && all[i].value && mx > W - SIDE - TRACK - 12 ? i : -1;
     if (active >= 0) drag();
 }
@@ -105,9 +132,14 @@ void SettingsPanel::drag() {
 }
 void SettingsPanel::release() {
     auto all = rows();
-    int i = (int)std::floor((my - TOP) / RH), was = active;
+    int i = spotAt(mx, my, (int)all.size()), was = active;
     active = -1;
     dirty = true;
+    if (was < 0 && in(updateButton(), mx, my)) {
+        if (updateState().state == Update::Ready) fetchUpdate(app.host, WM_UPDATE);
+        else lookForUpdate(app.host, WM_UPDATE);
+        return;
+    }
     if (was >= 0) {
         if (all[was].value == &app.set.size) app.rebuild = true;
     } else if (i >= 0 && i < (int)all.size()) {

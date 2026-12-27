@@ -42,3 +42,4 @@ bool refreshApps(std::vector<App>& apps, const std::vector<Open>& open, IWICImag
 void showApp(App& a, HWND front);
 void start(const std::wstring& launch);
 void closeApp(const App& a);
+void bring(HWND w); // to the front

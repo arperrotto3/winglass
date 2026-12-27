@@ -274,10 +274,21 @@ void showApp(App& a, HWND front) {
     } else {
         w = ++at == a.windows.end() ? a.windows.front() : *at;
     }
-    if (IsIconic(w)) ShowWindowAsync(w, SW_RESTORE);
-    SetForegroundWindow(w);
+    bring(w);
 }
 void start(const std::wstring& launch) { ShellExecuteW(nullptr, L"open", launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 void closeApp(const App& a) {
     for (HWND w : a.windows) PostMessageW(w, WM_CLOSE, 0, 0);
+}
+void bring(HWND w) {
+    if (IsIconic(w)) ShowWindowAsync(w, SW_RESTORE);
+    // Windows only lets the one in front decide who comes next, or whoever made the last input. A key
+    // without meaning is one.
+    INPUT i[2]{};
+    for (auto& n : i) n.type = INPUT_KEYBOARD, n.ki.wVk = 0xE8, n.ki.dwExtraInfo = 0x57474C53;
+    i[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    if (!SetForegroundWindow(w) || GetForegroundWindow() != w) {
+        SendInput(2, i, sizeof(INPUT));
+        if (!SetForegroundWindow(w)) SwitchToThisWindow(w, TRUE);
+    }
 }

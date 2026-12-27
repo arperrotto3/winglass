@@ -1,7 +1,6 @@
 // WinGlass: a glass taskbar for Windows 11.
 #include "app.h"
 #include "taskbar.h"
-#include "volume.h"
 #include <algorithm>
 #include <dwmapi.h>
 #include <shlobj.h>
@@ -45,6 +44,9 @@ template <class S, class B, class F> static void eachSetting(S& s, B flag, F num
     flag(L"tray", s.tray);
     flag(L"ownStart", s.ownStart);
     flag(L"winKey", s.winKey);
+    flag(L"ownQuick", s.ownQuick);
+    flag(L"altTab", s.altTab);
+    flag(L"updates", s.updates);
     number(L"size", s.size, .8f, 1.4f);
     number(L"tint", s.tint, 0.f, 1.f);
     number(L"bounce", s.bounce, 0.f, 1.f);
@@ -155,7 +157,7 @@ void Shared::keepTray(const std::wstring& key) {
 void Shared::apply() {
     Spring::bounce = set.bounce;
     sensePc(set.stats);
-    listenForWin(set.winKey && set.ownStart);
+    listenForKeys(set.winKey && set.ownStart, set.altTab);
     listenForTray(set.tray, host, WM_TRAY);
     trays();
     readings();
@@ -187,6 +189,7 @@ void Shared::refresh() {
             break;
         }
         b->setAway(full);
+        if (b->monitor == MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY)) inGame(full);
     }
 }
 void Shared::scroll(int steps) {
@@ -208,6 +211,9 @@ HRESULT Shared::graphics() {
     preview.surface.drop();
     for (Panel* p : panels()) p->surface.drop();
     for (auto& b : tray.bitmaps) b.reset();
+    for (auto& t : switcher.tiles) t.bitmap.reset();
+    for (auto& i : start.fileItems) i->bitmap.reset();
+    for (auto& i : apps.fileItems) i->bitmap.reset();
     preview.bitmap.reset();
     for (auto& i : start.all) i->bitmap.reset();
     return gfx.init();
@@ -242,6 +248,7 @@ void Shared::screens() {
     refresh();
     readings();
     trays();
+    for (auto& b : bars) b->scene.update = updateState().state == Update::Ready;
     if (set.replace) for (auto& b : bars) b->dock(true);
     style();
     for (auto& b : bars) {
@@ -272,10 +279,22 @@ static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_REFRESH: SetTimer(h, SETTLE, 40, nullptr); return 0;
     case WM_READING: app.readings(); return 0;
     case WM_FOUND:
-        if (w) app.start.take(), app.apps.take();
+        if (w == 1) app.start.take(), app.apps.take();
+        if (w == 2) for (StartMenu* m : {&app.start, &app.apps}) if (m->want && !m->query.empty()) m->filter();
         app.start.dirty = app.apps.dirty = true;
         return 0;
     case WM_TRAY: app.trays(); return 0;
+    case WM_QUICK:
+        if (app.quick.want) app.quick.update();
+        return 0;
+    case WM_SWITCH: app.switcher.command((int)w); return 0;
+    case WM_UPDATE: {
+        auto u = updateState();
+        for (auto& b : app.bars) b->scene.update = u.state == Update::Ready || u.state == Update::Fetching || u.state == Update::Fetched || (u.state == Update::Failed && b->scene.update), b->dirty = true;
+        app.settings.dirty = true;
+        if (u.state == Update::Fetched) DestroyWindow(h); // the rest happens when everything is put away
+        return 0;
+    }
     case WM_WINKEY:
         if (!app.bars.empty()) {
             // On the screen the pointer is on.
@@ -290,6 +309,9 @@ static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == QUIET) {
             KillTimer(h, w);
             for (auto& b : app.bars) b->scene.volumeA.to = 0, b->dirty = true;
+        } else if (w == SWITCH) {
+            KillTimer(h, w);
+            app.switcher.appear();
         } else if (w == SURE) {
             KillTimer(h, w);
             app.start.sure = -1;
@@ -300,6 +322,18 @@ static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == TICK) {
             if (app.set.replace) hideTaskbar(); // Explorer shows it again now and then
+            if (app.quick.want) app.quick.update();
+            if (app.switcher.ready && GetAsyncKeyState(VK_MENU) >= 0) {
+                // Alt was let go where nobody could see it, on the lock screen for example.
+                stopSwitching();
+                app.switcher.command(Switcher::CANCEL);
+            }
+            static ULONGLONG looked;
+            ULONGLONG t0 = GetTickCount64();
+            if (!looked) looked = t0 - 86400000 + (GetEnvironmentVariableW(L"WINGLASS_TEST", nullptr, 0) ? 3000 : 30000);
+            if (app.set.updates && t0 - looked > 86400000) looked = t0, lookForUpdate(h, WM_UPDATE);
+            static int clean;
+            if (clean < 20 && !(++clean % 5)) cleanUpdate();
             static WORD minute = 99;
             SYSTEMTIME t;
             GetLocalTime(&t);
@@ -449,7 +483,7 @@ static int run() {
     if (SUCCEEDED(hr)) hr = app.gfx.init();
     app.host = window(hostProc, L"WinGlassHost", L"WinGlass host", 0);
     app.preview.hwnd = window(previewProc, L"WinGlassPreview", L"WinGlass preview", WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP);
-    if (!app.host || !app.preview.hwnd || !app.start.create(L"WinGlass Start") || !app.apps.create(L"WinGlass Apps") || !app.tray.create(L"WinGlass tray icons") || !app.settings.create(L"WinGlass settings")) hr = E_FAIL;
+    if (!app.host || !app.preview.hwnd || !app.start.create(L"WinGlass Start") || !app.apps.create(L"WinGlass Apps") || !app.tray.create(L"WinGlass tray icons") || !app.quick.create(L"WinGlass quick settings") || !app.switcher.create(L"WinGlass windows") || !app.settings.create(L"WinGlass settings")) hr = E_FAIL;
     if (SUCCEEDED(hr)) {
         wallpaperChanged();
         app.palette = wallpaperColours(app.wic.p);
@@ -477,6 +511,7 @@ static int run() {
     SendMessageW(app.preview.hwnd, WM_NCACTIVATE, TRUE, 0);
     for (Panel* p : app.panels()) SendMessageW(p->hwnd, WM_NCACTIVATE, TRUE, 0);
     SetTimer(app.host, TICK, 1000, nullptr);
+    sayReady();
     startSensing(app.host, WM_READING);
     app.start.scan();
     HWINEVENTHOOK hooks[] = {
@@ -494,6 +529,7 @@ static int run() {
             if (m.message == WM_QUIT) {
                 for (auto h : hooks) if (h) UnhookWinEvent(h);
                 CloseHandle(one);
+                if (updateState().state == Update::Fetched) handOver();
                 return 0;
             }
             TranslateMessage(&m);
@@ -520,6 +556,7 @@ static int run() {
         app.preview.step(dt);
         moving |= !app.preview.still();
         for (Panel* p : app.panels()) moving |= p->step(dt);
+        if (!app.switcher.want && !app.switcher.ready && app.switcher.a.x < .03f) app.switcher.drop();
         std::vector<Bar*> draw;
         for (auto& b : app.bars) {
             if (b->away) continue;
@@ -543,6 +580,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     if (n > 2 && !lstrcmpW(arg[1], L"--watch")) watch((DWORD)_wtoi(arg[2])), r = 0;
     else if (n > 1 && !lstrcmpW(arg[1], L"--restore")) restoreTaskbar(), r = 0;
+    else if (n > 1 && !lstrcmpW(arg[1], L"--check")) r = SUCCEEDED(app.paint.init()) ? 5757 : 1;
     else if (n > 2 && !lstrcmpW(arg[1], L"--shot")) r = shot(arg[2]);
     else if (n > 2 && !lstrcmpW(arg[1], L"--probe")) r = probe(arg[2]);
     else r = run();

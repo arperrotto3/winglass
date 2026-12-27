@@ -14,7 +14,7 @@ bool Panel::create(const wchar_t* title) {
     c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     c.lpszClassName = L"WinGlassPanel";
     RegisterClassExW(&c);
-    hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, title, WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, app.inst, this);
+    hwnd = CreateWindowExW((passive ? WS_EX_NOACTIVATE : 0) | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, title, WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, app.inst, this);
     return hwnd != nullptr;
 }
 void Panel::open(Bar& from, float centre) {
@@ -22,13 +22,14 @@ void Panel::open(Bar& from, float centre) {
     bottom_ = from.last.top - from.px(8);
     H = std::min(H, (bottom_ - from.area.top) / scale - 8);
     middle_ = (from.area.top + bottom_) / 2;
-    int w = from.px(W), h = from.px(H), room = from.area.right - from.area.left;
+    int w = from.px(W), h = from.px(std::max(H, tall)), room = from.area.right - from.area.left;
     if (surface.w != w || surface.h != h || !surface.target) app.gfx.make(surface, hwnd, w, h);
     left_ = from.area.left + std::clamp(from.px(centre - W / 2), from.px(8), std::max(from.px(8), room - w - from.px(8)));
     want = dirty = true;
     mx = my = -1;
     a.to = 1;
     step(0);
+    if (passive) return;
     // Allowed, because the click or the key that led here was ours.
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
@@ -73,14 +74,16 @@ LRESULT Panel::message(UINT m, WPARAM w, LPARAM l) {
     case WM_NCCALCSIZE: return 0;
     case WM_NCACTIVATE: return DefWindowProcW(hwnd, m, TRUE, -1);
     case WM_ERASEBKGND: return 1;
+    case WM_MOUSEACTIVATE: return passive ? MA_NOACTIVATE : MA_ACTIVATE;
     case WM_ACTIVATE:
-        if (LOWORD(w) == WA_INACTIVE) close();
+        if (!passive && LOWORD(w) == WA_INACTIVE) close();
         return 0;
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&t);
         at();
         if (down) drag();
+        moved();
         return 0;
     }
     case WM_MOUSELEAVE: mx = my = -1; dirty = true; return 0;

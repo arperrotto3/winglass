@@ -19,6 +19,7 @@ public static class W {
   public static void Right() { mouse_event(8, 0, 0, 0, UIntPtr.Zero); mouse_event(16, 0, 0, 0, UIntPtr.Zero); }
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string c, uint d);
+  public static void Key(byte k, bool down) { keybd_event(k, 0, down ? 0u : 2u, UIntPtr.Zero); }
   public static void Win() { keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x5B, 0, 2, UIntPtr.Zero); }
   public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
   [StructLayout(LayoutKind.Sequential)] public struct A { public int size; public IntPtr h; public uint cb, edge; public R rc; public IntPtr l; }
@@ -136,6 +137,9 @@ Check 'Esc closes it' ($o -and !(Seen (StartMenu)))
 [W]::Move($r.L + 32, $y); Click; Start-Sleep 1; [W]::Move(8, 8); Click; Start-Sleep 1
 Check 'a click elsewhere closes it' (!(Seen (StartMenu)))
 
+# --- finding a file
+$file = "$([Environment]::GetFolderPath('MyDocuments'))\holiday zebra list.txt"
+New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null; Set-Content $file 'hello'
 # --- the panel with all apps
 [W]::Move($r.L + 80, $y); Click; Start-Sleep 2
 $apps = [W]::FindWindow('WinGlassPanel', 'WinGlass Apps')
@@ -149,17 +153,50 @@ Get-Process charmap -ErrorAction SilentlyContinue | Stop-Process
 Keys 'charac'; Keys '{ENTER}'; Start-Sleep 3
 Check 'search and Enter start a program from there' ($null -ne (Get-Process charmap -ErrorAction SilentlyContinue) -and !(Seen $apps))
 
+[W]::Move($r.L + 80, $y); Click; Start-Sleep 4; Keys 'zebra'; Start-Sleep 2; Shot 'file-search'
+Keys '{ENTER}'; Start-Sleep 4
+$np = Get-Process | Where-Object { $_.MainWindowTitle -match 'zebra' }
+Check 'finds a file by its name and opens it' ($null -ne $np)
+$np | Stop-Process; Get-Process charmap -ErrorAction SilentlyContinue | Stop-Process; Remove-Item $file; Start-Sleep 1
+
+# --- quick settings
+$r = Rect (Bar)
+[W]::Move($r.Right - 86 - 8 - 24, $y); Click; Start-Sleep 3
+$q = [W]::FindWindow('WinGlassPanel', 'WinGlass quick settings')
+Check 'our quick settings open' (Seen $q)
+Shot 'quick'; $v = Rect $q; $c = Colours 'quick' $v; Write-Host "quick settings: $($v.Right - $v.L) x $($v.B - $v.T), $($c.count) colours"
+Keys '{ESC}'; Start-Sleep 1
+Check 'and close again' (!(Seen $q))
+
+# --- Alt+Tab
+function Front { [W]::GetForegroundWindow() }
+$one = Start-Process winver -PassThru; Start-Sleep 2; $two = Start-Process charmap -PassThru; Start-Sleep 2
+$one.Refresh(); $two.Refresh(); $h1 = $one.MainWindowHandle; $h2 = $two.MainWindowHandle
+$sw = [W]::FindWindow('WinGlassPanel', 'WinGlass windows')
+$start = (Front) -eq $h2
+[W]::Key(0x12, $true); [W]::Key(9, $true); [W]::Key(9, $false); Start-Sleep -Milliseconds 30; [W]::Key(0x12, $false); Start-Sleep 1
+Check 'a quick Alt+Tab goes to the window before' ($start -and (Front) -eq $h1)
+[W]::Key(0x12, $true); [W]::Key(9, $true); [W]::Key(9, $false); Start-Sleep 1
+Check 'holding Alt shows the windows' (Seen $sw)
+Check 'without taking the keyboard' ((Front) -eq $h1)
+Shot 'alt-tab'; $v = Rect $sw; $c = Colours 'alt-tab' $v; Write-Host "Alt+Tab: $($v.Right - $v.L) x $($v.B - $v.T), $($c.count) colours"
+[W]::Key(0x12, $false); Start-Sleep 1
+Check 'letting go changes the window' ((Front) -eq $h2 -and !(Seen $sw))
+[W]::Key(0x12, $true); [W]::Key(9, $true); [W]::Key(9, $false); Start-Sleep -Milliseconds 500; [W]::Key(0x1B, $true); [W]::Key(0x1B, $false); Start-Sleep -Milliseconds 500; [W]::Key(0x12, $false); Start-Sleep 1
+Check 'Esc stays where it was' ((Front) -eq $h2 -and !(Seen $sw))
+Stop-Process $one, $two; Start-Sleep 1
+
 # --- settings
 $r = Rect (Bar)
 [W]::Move($r.Right - 40, $y); [W]::Right(); Start-Sleep 1; Keys '{DOWN}{ENTER}'; Start-Sleep 1
 Check 'the settings open from the menu' (Seen (Prefs))
 $v = Rect (Prefs); Shot 'settings'
 $wide = $r.Right - $r.L
-# The switch in row 7 (PC stats): title 58, rows of 36.
-[W]::Move($v.Right - 40, $v.T + 58 + 36 * 6 + 18); Click; Start-Sleep 5
+# Five full rows of 36 below the title (58), then switches in two columns; PC stats is the second.
+[W]::Move($v.Right - 40, $v.T + 58 + 36 * 5 + 8 + 18); Click; Start-Sleep 5
 $r = Rect (Bar)
 Check "PC stats appear on the bar ($wide -> $($r.Right - $r.L))" (($r.Right - $r.L) -ge $wide + 80)
-[W]::Move($v.Right - 40, $v.T + 58 + 36 * 7 + 18); Click; Start-Sleep 3
+[W]::Move($v.L + 260, $v.T + 58 + 36 * 6 + 8 + 18); Click; Start-Sleep 3
 $r2 = Rect (Bar)
 Check 'and so does Claude' (($r2.Right - $r2.L) -ge $r.Right - $r.L + 80)
 # The size slider is row 3; to its right end.
@@ -172,6 +209,29 @@ Check 'still running' (!$app.HasExited)
 Get-Process charmap -ErrorAction SilentlyContinue | Stop-Process
 [W]::Move(5, 5); Start-Sleep 2
 Stop-Process $app; Start-Sleep 1
+
+# --- updating itself
+$up = "$env:TEMP\winglass-update"; New-Item -ItemType Directory -Force $up | Out-Null
+Copy-Item $exe "$up\winglass.exe" -Force; Copy-Item $exe "$up\next.bin" -Force; Add-Content "$up\next.bin" 'newer' -NoNewline
+$want = (Get-FileHash "$up\next.bin").Hash
+Setup 'stats=0', 'claude=0', 'tray=0'
+$env:WINGLASS_TEST_UPDATE = "$env:WINDIR\System32\charmap.exe"
+$app = Start-Process "$up\winglass.exe" -PassThru; Start-Sleep 8
+$r = Rect (Bar); $y = [int](($r.T + $r.B) / 2)
+[W]::Move($r.Right - 163, $y); Click; Start-Sleep 25
+Get-Process charmap -ErrorAction SilentlyContinue | Stop-Process
+Check 'refuses an update that is not WinGlass' (!$app.HasExited -and !(Test-Path "$up\winglass.new.exe") -and (Seen (Bar)))
+Stop-Process $app; Start-Sleep 1
+$env:WINGLASS_TEST_UPDATE = "$up\next.bin"
+$app = Start-Process "$up\winglass.exe" -PassThru; Start-Sleep 8
+Shot 'update'
+[W]::Move($r.Right - 163, $y); Click; Start-Sleep 12
+$new = Get-Process winglass -ErrorAction SilentlyContinue
+Check 'installs a good one and starts it' ($app.HasExited -and @($new).Count -eq 1 -and (Seen (Bar)))
+Check 'and it is the new file' ((Get-FileHash "$up\winglass.exe").Hash -eq $want)
+Start-Sleep 8
+Check 'and cleans up' (!(Test-Path "$up\winglass.old.exe") -and !(Test-Path "$up\winglass.new.exe"))
+$new | Stop-Process; Start-Sleep 1; $env:WINGLASS_TEST_UPDATE = $null
 
 # --- colours of the wallpaper, and the Windows key
 $w = New-Object System.Drawing.Bitmap 640, 400; $gr = [System.Drawing.Graphics]::FromImage($w); $gr.Clear([System.Drawing.Color]::FromArgb(230, 90, 20)); $w.Save("$out\orange.bmp", [System.Drawing.Imaging.ImageFormat]::Bmp)

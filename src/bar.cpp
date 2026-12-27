@@ -134,11 +134,16 @@ void Bar::openPreview() {
         t.key = hoverKey;
         t.name = ai ? L"Claude plan used \x00B7 updated " + ago(r.seen) : L"Click for Task Manager";
         app.preview.show(t, centreOf(x), area, last.top, scale, app.paint);
-    } else if (hoverKey.rfind(L"?tray", 0) == 0 || hoverKey == L"?apps") {
+    } else if (hoverKey.rfind(L"?tray", 0) == 0 || hoverKey == L"?apps" || hoverKey == L"?update") {
         App t;
         t.key = hoverKey;
         t.name = L"Apps";
         x = scene.gridX();
+        if (hoverKey == L"?update") {
+            auto u = updateState();
+            t.name = u.state == Update::Failed ? u.why : u.state == Update::Ready ? L"WinGlass " + u.version + L" is here. Click to update" : L"Updating\x2026";
+            x = scene.updateX();
+        }
         for (size_t i = 0; i < scene.tray.size(); i++)
             if (hoverKey == L"?tray" + scene.tray[i].key) {
                 x = scene.trayX((int)i);
@@ -154,7 +159,7 @@ void Bar::openPreview() {
 }
 void Bar::hovering() {
     int on = scene.drag.empty() && scene.pressed == Scene::NONE ? scene.hit(scene.mouseX) : Scene::NONE;
-    std::wstring key = on >= 0 ? scene.apps[on].key : on == Scene::STATS ? L"?stats" : on == Scene::CLAUDE ? L"?claude" : on == Scene::APPS ? L"?apps" :
+    std::wstring key = on >= 0 ? scene.apps[on].key : on == Scene::STATS ? L"?stats" : on == Scene::CLAUDE ? L"?claude" : on == Scene::APPS ? L"?apps" : on == Scene::UPDATE ? L"?update" :
                        on <= Scene::TRAY && on != Scene::NONE ? L"?tray" + scene.tray[Scene::TRAY - on].key : L"";
     if (key == hoverKey) return;
     hoverKey = key;
@@ -209,8 +214,12 @@ void Bar::click(int what) {
         app.tray.toggle(*this, centreOf(scene.trayX(-1)));
     } else if (trayClick(what, TrayClick::Left)) {
         return;
+    } else if (what == Scene::UPDATE) {
+        if (updateState().state == Update::Failed) lookForUpdate(app.host, WM_UPDATE);
+        else fetchUpdate(app.host, WM_UPDATE);
     } else if (what == Scene::QUICK) {
-        sendKey('A');
+        if (app.set.ownQuick) app.quick.toggle(*this, centreOf(scene.quickX()));
+        else sendKey('A');
     } else if (what == Scene::CLOCK) {
         sendKey('N');
     } else if (what == Scene::STATS) {
@@ -297,7 +306,7 @@ LRESULT Bar::message(UINT m, WPARAM w, LPARAM l) {
         KillTimer(hwnd, HOVER);
         app.preview.hide();
         // The button of an open panel closes it when it is let go.
-        app.closePanels(scene.pressed == Scene::START ? (Panel*)&app.start : scene.pressed == Scene::APPS ? (Panel*)&app.apps : scene.pressed == Scene::CHEVRON ? (Panel*)&app.tray : nullptr);
+        app.closePanels(scene.pressed == Scene::START ? (Panel*)&app.start : scene.pressed == Scene::APPS ? (Panel*)&app.apps : scene.pressed == Scene::CHEVRON ? (Panel*)&app.tray : scene.pressed == Scene::QUICK ? (Panel*)&app.quick : nullptr);
         SetCapture(hwnd);
         app.dirty = true;
         return 0;
