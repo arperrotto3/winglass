@@ -225,7 +225,12 @@ Check "PC stats appear on the bar ($wide -> $($r.Right - $r.L))" (($r.Right - $r
 $r2 = Rect (Bar)
 Check 'and so does Claude' (($r2.Right - $r2.L) -ge $r.Right - $r.L + 80)
 # The size slider is row 3; to its right end.
-[W]::Move($v.Right - 100, $v.T + 58 + 36 * 2 + 18); [W]::Down(); [W]::Move($v.Right - 21, $v.T + 58 + 36 * 2 + 18); Start-Sleep -Milliseconds 200; [W]::Up(); Start-Sleep 3
+[W]::Move($v.Right - 100, $v.T + 58 + 36 * 2 + 18); [W]::Down(); [W]::Move($v.Right - 21, $v.T + 58 + 36 * 2 + 18)
+$bh = Bar; $steps = @(); foreach ($k in 1..25) { $z = Rect (Bar); $steps += $z.B - $z.T; Start-Sleep -Milliseconds 12 }
+[W]::Up(); Start-Sleep 2
+Write-Host "size while dragging: $(($steps | Select-Object -Unique) -join ' ')"
+Check 'the size changes smoothly' (@($steps | Select-Object -Unique).Count -ge 5)
+Check 'without starting anew, and the settings stay open' ((Bar) -eq $bh -and (Seen (Prefs)))
 $r3 = Rect (Bar)
 Check "the size slider makes the bar bigger ($($r2.B - $r2.T) -> $($r3.B - $r3.T))" (($r3.B - $r3.T) -gt ($r2.B - $r2.T) + 10)
 Check 'settings are saved' ("$(Get-Content $ini)" -match 'stats=1' -and "$(Get-Content $ini)" -match 'size=140')

@@ -126,8 +126,8 @@ void SettingsPanel::drag() {
     if (active < 0) return;
     auto r = rows()[active];
     *r.value = r.lo + (r.hi - r.lo) * std::clamp((mx - (W - SIDE - TRACK)) / TRACK, 0.f, 1.f);
-    // The size of everything changes only when the slider is let go; it would move away under the pointer.
-    if (r.value != &app.set.size) app.apply();
+    if (r.value == &app.set.size) app.size.to = app.set.size, app.dirty = true;
+    else app.apply();
     dirty = true;
 }
 void SettingsPanel::release() {
@@ -141,7 +141,8 @@ void SettingsPanel::release() {
         return;
     }
     if (was >= 0) {
-        if (all[was].value == &app.set.size) app.rebuild = true;
+        // The strip Windows keeps free follows once, at the end.
+        if (all[was].value == &app.set.size) app.dockAgain = true;
     } else if (i >= 0 && i < (int)all.size()) {
         auto& r = all[i];
         if (r.special == 1) {

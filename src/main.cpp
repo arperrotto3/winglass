@@ -225,6 +225,7 @@ void Shared::screens() {
     preview.step(0);
     closePanels();
     over = nullptr;
+    for (Panel* p : panels()) p->forget();
     bars.clear();
     if (FAILED(graphics())) return;
     std::vector<HMONITOR> all{MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)};
@@ -239,7 +240,7 @@ void Shared::screens() {
     for (HMONITOR m : all) {
         auto b = std::make_unique<Bar>();
         if (!b->create(m)) continue;
-        scale = std::max(scale, b->scale);
+        scale = std::max(scale, b->dpi * 1.45f);
         widest = std::max(widest, b->area.right - b->area.left);
         bars.push_back(std::move(b));
     }
@@ -510,6 +511,7 @@ static int run() {
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     restoreTaskbar(); // left over from a copy that died together with its watcher
     app.set.load();
+    app.size.jump(app.set.size);
     loadPins();
     taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), app.wic.pv());
@@ -587,6 +589,12 @@ static int run() {
         for (Spring* s : {&app.paint.r, &app.paint.g, &app.paint.b}) {
             s->step(dt);
             if (!s->rest()) moving = all = true;
+        }
+        app.size.step(dt);
+        if (!app.size.rest()) moving = all = true;
+        else if (app.dockAgain) {
+            app.dockAgain = false;
+            for (auto& b : app.bars) if (b->docked) b->dock(true);
         }
         app.preview.step(dt);
         moving |= !app.preview.still();

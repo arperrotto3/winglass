@@ -156,19 +156,19 @@ struct Work {
 Work &pictures = *new Work, &windows_ = *new Work;
 struct Known { Com<IWICBitmap> icon; bool done = false; };
 std::mutex iconLock;
-std::map<std::wstring, Known>& known = *new std::map<std::wstring, Known>;
+std::map<std::wstring, Known>& loaded = *new std::map<std::wstring, Known>;
 HWND iconTell;
 UINT iconMessage;
 }
 void tellIcons(HWND who, UINT message) { iconTell = who, iconMessage = message; }
 IconState iconOf(const std::wstring& what, const std::wstring& before, Com<IWICBitmap>& out) {
     std::lock_guard<std::mutex> g(iconLock);
-    auto it = known.find(what);
-    if (it != known.end()) {
+    auto it = loaded.find(what);
+    if (it != loaded.end()) {
         out = it->second.icon;
         return !it->second.done ? IconState::Coming : out ? IconState::There : IconState::None;
     }
-    known[what];
+    loaded[what];
     pictures.add([what, before] {
         static Com<IWICImagingFactory>& wic = *new Com<IWICImagingFactory>;
         if (!wic) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), wic.pv());
@@ -177,8 +177,8 @@ IconState iconOf(const std::wstring& what, const std::wstring& before, Com<IWICB
         if (wic && !b) b = loadIcon(wic.p, what);
         {
             std::lock_guard<std::mutex> g(iconLock);
-            known[what].icon = b;
-            known[what].done = true;
+            loaded[what].icon = b;
+            loaded[what].done = true;
         }
         PostMessageW(iconTell, iconMessage, 0, 0);
     });

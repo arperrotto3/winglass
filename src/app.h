@@ -34,7 +34,7 @@ struct Bar {
     bool primary = false;
     Scene scene;
     Surface surface;
-    float scale = 1;
+    float scale = 1, dpi = 1; // the scale is that of the screen times the size from the settings
     bool away = false;   // a full-screen program covers this screen
     bool docked = false; // Windows keeps other windows off our strip
     bool dirty = true;
@@ -78,10 +78,12 @@ struct Panel {
     bool create(const wchar_t* title);
     void open(Bar& from, float centre); // set W and H first
     void close() { want = false; a.to = 0; dirty = true; }
+    void forget() { from_ = nullptr; } // the bars are about to go
     bool step(float dt);
     void draw();
     LRESULT message(UINT m, WPARAM w, LPARAM l);
 protected:
+    Bar* from_ = nullptr; // it stands on this one, also while that changes its size
     int bottom_ = 0, left_ = 0, middle_ = 0;
     virtual bool moving(float) { return false; }
     virtual bool stays() { return false; } // although something else came to the front
@@ -265,7 +267,8 @@ struct Shared {
     std::vector<TrayIcon> icons;      // of the notification area, as of now
     std::vector<std::wstring> kept;   // the ones that stay on the bar
     SettingsPanel settings;
-    bool dirty = true, rebuild = false;
+    bool dirty = true, rebuild = false, dockAgain = false;
+    Spring size{1, 260, 34};
     void style();             // glass and colours of every window
     void apply();             // after a setting has changed
     void setReplace(bool on);

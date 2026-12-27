@@ -25,8 +25,10 @@ bool Bar::create(HMONITOR m) {
     hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, L"WinGlass", WS_POPUP, area.left + 10, area.top + 10, 100, 56,
                            nullptr, nullptr, app.inst, this);
     if (!hwnd) return false;
-    scale = GetDpiForWindow(hwnd) / 96.f * app.set.size;
-    return SUCCEEDED(app.gfx.make(surface, hwnd, area.right - area.left, px(BAR_H)));
+    dpi = GetDpiForWindow(hwnd) / 96.f;
+    scale = dpi * app.size.x;
+    // High enough for the largest size, so that changing it needs nothing new.
+    return SUCCEEDED(app.gfx.make(surface, hwnd, area.right - area.left, (int)std::ceil(BAR_H * dpi * 1.45f)));
 }
 Bar::~Bar() {
     dock(false);
@@ -36,6 +38,7 @@ Bar::~Bar() {
     if (h) DestroyWindow(h);
 }
 bool Bar::step(float dt) {
+    scale = dpi * app.size.x;
     if (scene.inside) {
         // The bar may have moved under a resting pointer.
         POINT p;

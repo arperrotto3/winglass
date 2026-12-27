@@ -81,9 +81,10 @@ template <class F> static void eachSound(const std::wstring& box, F f) {
 std::vector<BlueDevice> readBlue() {
     std::vector<BlueDevice> out;
     try {
-        std::vector<winrt::hstring> want{L"System.Devices.Aep.IsConnected", L"System.Devices.Aep.DeviceAddress", L"System.Devices.Aep.ContainerId"};
+        const winrt::hstring want[] = {L"System.Devices.Aep.IsConnected", L"System.Devices.Aep.DeviceAddress", L"System.Devices.Aep.ContainerId"};
+        auto ask = winrt::single_threaded_vector<winrt::hstring>({want[0], want[1], want[2]});
         for (auto& sel : {Bluetooth::BluetoothDevice::GetDeviceSelectorFromPairingState(true), Bluetooth::BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)})
-            for (auto d : Enumeration::DeviceInformation::FindAllAsync(sel, want, Enumeration::DeviceInformationKind::AssociationEndpoint).get()) {
+            for (auto d : Enumeration::DeviceInformation::FindAllAsync(sel, ask, Enumeration::DeviceInformationKind::AssociationEndpoint).get()) {
                 BlueDevice b;
                 b.name = d.Name();
                 auto p = d.Properties();

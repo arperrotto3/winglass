@@ -19,6 +19,7 @@ bool Panel::create(const wchar_t* title) {
 }
 void Panel::open(Bar& from, float centre) {
     scale = from.scale;
+    from_ = &from;
     bottom_ = from.last.top - from.px(8);
     H = std::min(H, (bottom_ - from.area.top) / scale - 8);
     middle_ = (from.area.top + bottom_) / 2;
@@ -46,6 +47,7 @@ bool Panel::step(float dt) {
     bool more = moving(dt) || !a.rest();
     float k = std::clamp(a.x, 0.f, 1.f);
     int h = std::max(1, (int)std::lround(H * scale * (.8f + .2f * k)));
+    if (from_ && !centred) bottom_ = from_->last.top - from_->px(8);
     int b = centred ? middle_ + h / 2 : bottom_;
     RECT r{left_, b - h, left_ + (int)std::lround(W * scale), b};
     if (!EqualRect(&r, &last) || !IsWindowVisible(hwnd)) {
