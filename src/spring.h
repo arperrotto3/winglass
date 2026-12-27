@@ -18,6 +18,10 @@ struct Spring {
         }
         if (rest()) x = to, v = 0;
     }
-    bool rest() const { return std::fabs(to - x) < 0.001f && std::fabs(v) < 0.01f; }
+    bool rest() const {
+        // Large numbers are rounded more coarsely. With a fixed limit some would never quite arrive.
+        float near_ = 0.001f + std::fabs(to) * 2e-5f;
+        return std::fabs(to - x) < near_ && std::fabs(v) < near_ * 10;
+    }
     void jump(float at) { x = to = at; v = 0; }
 };
