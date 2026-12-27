@@ -20,7 +20,7 @@ $ini = "$env:LOCALAPPDATA\WinGlass\winglass.ini"
 $fails = @()
 function Check($name, $ok) { Write-Host ("{0}  {1}" -f $(if ($ok) { 'ok  ' } else { 'FAIL' }), $name); if (!$ok) { $script:fails += $name } }
 function Tray { $h = [W]::FindWindow('Shell_TrayWnd', $null); $h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h) }
-function Bar { [W]::FindWindow('WinGlassBar', $null) }
+function Bar { [W]::FindWindow('WinGlassBar', 'WinGlass') }
 function Shot($name) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
