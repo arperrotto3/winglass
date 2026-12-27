@@ -396,8 +396,9 @@ static LRESULT CALLBACK previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
-static void CALLBACK noticed(HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG, DWORD, DWORD) {
+static void CALLBACK noticed(HWINEVENTHOOK, DWORD what, HWND w, LONG object, LONG, DWORD, DWORD) {
     if (object != OBJID_WINDOW || !w || !app.host) return;
+    if (what == EVENT_OBJECT_SHOW && app.set.replace && w == windowsTray()) ShowWindowAsync(w, SW_HIDE);
     DWORD pid = 0;
     GetWindowThreadProcessId(w, &pid);
     if (pid != GetCurrentProcessId()) PostMessageW(app.host, WM_REFRESH, 0, 0);

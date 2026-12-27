@@ -1,5 +1,6 @@
 #include "tray.h"
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <thread>
 
@@ -33,9 +34,11 @@ struct BarMessage { BarData data; DWORD message, pad; ULONGLONG shared; DWORD pr
 
 std::mutex lock;
 std::vector<TrayIcon> icons;
-HWND ours, tell;
+std::atomic<HWND> ours{nullptr};
+HWND tell;
 UINT message_;
 DWORD thread_;
+std::atomic<bool> quit{false}, running{false};
 unsigned serial;
 Com<IWICImagingFactory> wic;
 
@@ -124,6 +127,13 @@ bool note(const TrayData& d, bool& changed) {
     return true;
 }
 
+// A program that crashed leaves its icon behind.
+void prune() {
+    std::lock_guard<std::mutex> g(lock);
+    size_t n = icons.size();
+    icons.erase(std::remove_if(icons.begin(), icons.end(), [](const TrayIcon& i) { return !IsWindow(i.window); }), icons.end());
+    if (n != icons.size()) PostMessageW(tell, message_, 0, 0);
+}
 LRESULT forward(HWND to, UINT m, WPARAM w, LPARAM l) {
     DWORD_PTR r = 0;
     // A sleeping Explorer must not stop every program with an icon.
@@ -184,15 +194,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_TIMER: {
         // Programs find the highest one, so that has to be ours.
         if (FindWindowW(L"Shell_TrayWnd", nullptr) != h) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        // A program that crashed leaves its icon behind.
-        std::lock_guard<std::mutex> g(lock);
-        size_t n = icons.size();
-        icons.erase(std::remove_if(icons.begin(), icons.end(), [](const TrayIcon& i) { return !IsWindow(i.window); }), icons.end());
-        if (n != icons.size()) PostMessageW(tell, message_, 0, 0);
+        prune();
         return 0;
     }
-    case WM_CLOSE: DestroyWindow(h); return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY: ours = nullptr; return 0;
     }
     // Private messages for the taskbar belong to the real one.
     if (m >= WM_USER && m < 0xC000) {
@@ -206,19 +211,27 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 void listenForTray(bool on, HWND who, UINT message) {
     if (on == (thread_ != 0)) return;
     if (!on) {
+        quit = true;
+        PostThreadMessageW(thread_, WM_QUIT, 0, 0);
+        // Not before it is gone: it must not outlive the taskbar's return.
+        for (int i = 0; i < 100 && running; i++) {
+            MSG m;
+            PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE);
+            Sleep(10);
+        }
         thread_ = 0;
-        if (ours) PostMessageW(ours, WM_CLOSE, 0, 0);
-        ours = nullptr;
         std::lock_guard<std::mutex> g(lock);
         icons.clear();
         return;
     }
     tell = who;
     message_ = message;
+    quit = false;
     HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     // A thread of its own: other programs wait for its answers, and must not wait for our drawing.
     std::thread([ready] {
         thread_ = GetCurrentThreadId();
+        running = true;
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), wic.pv());
         WNDCLASSEXW c{};
@@ -227,18 +240,51 @@ void listenForTray(bool on, HWND who, UINT message) {
         c.hInstance = GetModuleHandleW(nullptr);
         c.lpszClassName = L"Shell_TrayWnd";
         RegisterClassExW(&c);
-        ours = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, c.lpszClassName, OUR_TRAY, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, c.hInstance, nullptr);
-        if (ours) {
-            SetWindowPos(ours, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            SetTimer(ours, 1, 500, nullptr);
-        }
         SetEvent(ready);
-        // What programs hear after Explorer has started: "please show your icons again".
-        if (ours) SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0);
-        MSG m;
-        while (ours && GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m);
+        // Explorer looks for a window of this name too while it starts, and takes ours for its own. So
+        // ours is only there while Explorer runs undisturbed: it goes the moment Explorer ends, and
+        // comes back when the new taskbar has stood for a few seconds.
+        HANDLE explorer = nullptr;
+        HWND seen = nullptr;
+        ULONGLONG since = 0;
+        for (bool first = true; !quit;) {
+            if (!ours) {
+                HWND t = windowsTray();
+                if (t != seen) seen = t, since = GetTickCount64();
+                if (t && (IsWindowVisible(t) || first) && (first || GetTickCount64() - since > 5000)) {
+                    DWORD pid = 0;
+                    GetWindowThreadProcessId(t, &pid);
+                    explorer = OpenProcess(SYNCHRONIZE, FALSE, pid);
+                    if (explorer) ours = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, c.lpszClassName, OUR_TRAY, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, c.hInstance, nullptr);
+                }
+                first = false;
+                if (ours) {
+                    SetWindowPos(ours, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    SetTimer(ours, 1, 500, nullptr);
+                    // What programs hear after Explorer has started: "please show your icons again".
+                    SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0);
+                } else {
+                    if (explorer) CloseHandle(explorer), explorer = nullptr;
+                    prune();
+                }
+            }
+            DWORD n = explorer ? 1 : 0;
+            if (MsgWaitForMultipleObjects(n, &explorer, FALSE, ours ? INFINITE : 250, QS_ALLINPUT) == WAIT_OBJECT_0 && n) {
+                if (ours) DestroyWindow(ours);
+                CloseHandle(explorer);
+                explorer = nullptr;
+            }
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                if (m.message == WM_QUIT) quit = true;
+                DispatchMessageW(&m);
+            }
+        }
+        if (ours) DestroyWindow(ours);
+        if (explorer) CloseHandle(explorer);
         wic.reset();
         CoUninitialize();
+        running = false;
     }).detach();
     WaitForSingleObject(ready, 3000);
     CloseHandle(ready);

@@ -66,8 +66,10 @@ $pinsFile = "$env:LOCALAPPDATA\WinGlass\pins.txt"
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\WinGlass" | Out-Null
 
 
+function Kept { try { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3').Settings[8] } catch { 'none' } }
+$began = Get-Date
 function Say($t) { Write-Host "stress $t" }
-function State { "$([W]::Trays()) answer: $([W]::Ask()) explorers: $((Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',')" }
+function State { "$([W]::Trays()) answer: $([W]::Ask()) kept: $(Kept) explorers: $((Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',')" }
 $base = [W]::Ask(); Say "start: $(State)"
 # Seconds until Windows answers as at the start and goes on doing so for two seconds; -1 for never.
 function Settle($most) {
@@ -80,23 +82,28 @@ function Settle($most) {
 }
 foreach ($round in 1..5) {
   Get-Process explorer | Stop-Process -Force
-  $s = Settle 25; Say "without WinGlass, round $round`: settled after $s s"; if ($s -lt 0) { Say (State) }
+  $s = Settle 12; Say "without WinGlass, round $round`: settled after $s s"; if ($s -lt 0) { Say (State) }
   Start-Sleep 2
 }
-foreach ($tray in 0, 1) {
+Setup 'replace=1', 'tray=0'
+$app = Start-Process $exe -PassThru; Start-Sleep 4; Say "hidden: $(State)"
+Stop-Process $app -Force; Start-Sleep 1; Say "ended 1 s ago: $(State)"; Start-Sleep 4; Say "ended 5 s ago: $(State) ini $((Get-Content $ini) -join ',')"
+foreach ($tray in 1, 0) {
   foreach ($round in 1..5) {
     Setup 'stats=0', 'claude=0', "tray=$tray"
     $app = Start-Process $exe -PassThru; Start-Sleep 4
     Get-Process explorer | Stop-Process -Force
-    $s = Settle 25; Say "tray=$tray, round $round`: settled after $s s"; if ($s -lt 0) { Say (State) }
+    $s = Settle 12; Say "tray=$tray, round $round`: settled after $s s"; if ($s -lt 0) { Say (State) }
     Stop-Process $app -Force; Start-Sleep 1
-    $s2 = Settle 20; Say "   after WinGlass ended: $s2 s"; if ($s2 -lt 0) { Say (State) }
+    $s2 = Settle 8; Say "   after WinGlass ended: $s2 s"; if ($s2 -lt 0) { Say (State) }
     Setup 'replace=1', "tray=$tray"
     $app = Start-Process $exe -PassThru; Start-Sleep 4
     if (Tray) { Say "   NOT HIDDEN: $(State)" }
     Stop-Process $app -Force; Start-Sleep 3
+    if ([W]::Ask() -ne $base) { Say "   left behind: $(State)" }
     if (!(Tray)) { Say "   NOT BACK: $(State)" }
   }
 }
 Say "end: $(State)"
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $began; ProviderName = 'Application Error' } -ErrorAction SilentlyContinue | ForEach-Object { Say "crash: $(($_.Message -split "`n" | Select-Object -First 5) -join ' ')" }
 exit 0
