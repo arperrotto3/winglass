@@ -68,7 +68,8 @@ New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\WinGlass" | Out-Null
 
 function Kept { try { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3').Settings[8] } catch { 'none' } }
 $began = Get-Date
-function Say($t) { Write-Host "stress $t" }
+$bad = 0
+function Say($t) { Write-Host "stress $t"; if ($t -match "-1 s$|NOT |left behind|wrongly|crash:") { $script:bad++ } }
 function State { "$([W]::Trays()) answer: $([W]::Ask()) kept: $(Kept) explorers: $((Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',')" }
 $base = [W]::Ask(); $kept0 = Kept; Say "start: $(State)"
 # Seconds until Windows answers as at the start and goes on doing so for two seconds; -1 for never.
@@ -114,4 +115,4 @@ Setup 'replace=1'; $app = Start-Process $exe -PassThru; Start-Sleep 5
 Get-Process explorer | Stop-Process -Force; Stop-Process $app -Force; $s = Settle 15; Say "both crashed together: settled after $s s"
 Say "end: $(State)"
 Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $began; ProviderName = 'Application Error' } -ErrorAction SilentlyContinue | ForEach-Object { Say "crash: $(($_.Message -split "`n" | Select-Object -First 5) -join ' ')" }
-exit 0
+if ($bad) { Write-Host "stress failed: $bad"; exit 1 }

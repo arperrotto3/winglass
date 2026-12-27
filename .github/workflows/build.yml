@@ -16,7 +16,7 @@ jobs:
       - run: test/stress.ps1 -exe "$PWD\build\Release\winglass.exe" -out "$PWD\stress"
         shell: pwsh
         timeout-minutes: 14
-        continue-on-error: true
+        if: startsWith(github.ref, 'refs/tags/')
       - run: test/smoke.ps1 -exe "$PWD\build\Release\winglass.exe" -out "$PWD\shots"
         shell: pwsh
         timeout-minutes: 12

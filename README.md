@@ -47,4 +47,4 @@ Windows has no official way to share them. WinGlass puts an invisible window in 
     cmake -S . -B build -A x64
     cmake --build build --config Release
 
-Every push is built and tested on Windows by GitHub Actions. A tag such as `v0.5.0` also publishes the program under *Releases*, where running copies find it. They check its size and SHA-256 fingerprint, and go back to the old version if the new one does not start.
+Every push is built and tested on Windows by GitHub Actions. A tag such as `v0.5.1` also publishes the program under *Releases*, where running copies find it. They check its size and SHA-256 fingerprint, and go back to the old version if the new one does not start.
