@@ -60,14 +60,16 @@ HRESULT Gfx::end(Surface& s, bool wait) {
     return FAILED(hr) ? hr : s.swap->Present(wait ? 1 : 0, 0);
 }
 
-void glass(HWND hwnd, int style) {
+void glass(HWND hwnd, int style, Rgb c, float strength) {
     // The first two styles use a call that Microsoft does not document, but its own shell depends on.
     struct Accent { int state, flags; DWORD colour; int animation; };
     struct Data { int attribute; void* data; SIZE_T size; };
     using Set = BOOL(WINAPI*)(HWND, Data*);
     static auto call = reinterpret_cast<Set>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute")));
     // 4 acrylic, 3 plain blur, 0 off. The colour is alpha, blue, green, red.
-    Accent a{style == 0 ? 4 : style == 1 ? 3 : 0, 0, style == 0 ? 0x66201C1Cu : 0x30201C1Cu, 0};
+    auto byte = [](float v) { return (DWORD)std::lround((v < 0 ? 0 : v > 1 ? 1 : v) * 255); };
+    float cover = style == 0 ? .1f + .8f * strength : .05f + .6f * strength;
+    Accent a{style == 0 ? 4 : style == 1 ? 3 : 0, 0, byte(cover) << 24 | byte(c.b) << 16 | byte(c.g) << 8 | byte(c.r), 0};
     Data d{19, &a, sizeof a};
     if (call) call(hwnd, &d);
     MARGINS all{-1, -1, -1, -1};

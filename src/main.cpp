@@ -1,289 +1,66 @@
 // WinGlass: a glass taskbar for Windows 11.
-#include "gfx.h"
-#include "paint.h"
-#include "preview.h"
+#include "app.h"
 #include "taskbar.h"
 #include "volume.h"
 #include <algorithm>
 #include <dwmapi.h>
 #include <shlobj.h>
 
+Shared app;
+
 // ---- settings
 
-std::wstring settingsFile() {
-    static std::wstring f = [] {
+std::wstring dataFile(const wchar_t* name) {
+    static std::wstring dir = [] {
         wchar_t* p = nullptr;
-        std::wstring dir;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) dir = std::wstring(p) + L"\\WinGlass";
+        std::wstring d;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) d = std::wstring(p) + L"\\WinGlass";
         CoTaskMemFree(p);
-        CreateDirectoryW(dir.c_str(), nullptr);
-        std::wstring f = dir + L"\\winglass.ini";
+        CreateDirectoryW(d.c_str(), nullptr);
         // Starting with this mark, Windows keeps names in every alphabet.
-        HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+        HANDLE h = CreateFileW((d + L"\\winglass.ini").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             DWORD n;
             WriteFile(h, "\xFF\xFE", 2, &n, nullptr);
             CloseHandle(h);
         }
-        return f;
+        return d + L"\\";
     }();
-    return f;
+    return dir + name;
 }
 int readInt(const wchar_t* key, int fallback) {
     wchar_t b[32];
-    GetPrivateProfileStringW(L"winglass", key, L"", b, 32, settingsFile().c_str());
+    GetPrivateProfileStringW(L"winglass", key, L"", b, 32, dataFile(L"winglass.ini").c_str());
     return *b ? _wtoi(b) : fallback;
 }
-void writeInt(const wchar_t* key, int v) { WritePrivateProfileStringW(L"winglass", key, std::to_wstring(v).c_str(), settingsFile().c_str()); }
+void writeInt(const wchar_t* key, int v) { WritePrivateProfileStringW(L"winglass", key, std::to_wstring(v).c_str(), dataFile(L"winglass.ini").c_str()); }
 
-// ---- the window
+template <class S, class B, class F> static void eachSetting(S& s, B flag, F number) {
+    flag(L"replace", s.replace);
+    flag(L"allScreens", s.allScreens);
+    flag(L"wallpaper", s.wallpaper);
+    flag(L"stats", s.stats);
+    flag(L"claude", s.claude);
+    flag(L"ownStart", s.ownStart);
+    flag(L"winKey", s.winKey);
+    number(L"size", s.size, .8f, 1.4f);
+    number(L"tint", s.tint, 0.f, 1.f);
+    number(L"bounce", s.bounce, 0.f, 1.f);
+    number(L"magnify", s.magnify, 0.f, .4f);
+}
+void Settings::load() {
+    glass = std::clamp(readInt(L"glass", glass), 0, 2);
+    eachSetting(*this, [](const wchar_t* k, bool& v) { v = readInt(k, v) != 0; },
+                [](const wchar_t* k, float& v, float lo, float hi) { v = std::clamp(readInt(k, (int)std::lround(v * 100)) / 100.f, lo, hi); });
+}
+void Settings::save() const {
+    writeInt(L"glass", glass);
+    eachSetting(*this, [](const wchar_t* k, const bool& v) { writeInt(k, v); }, [](const wchar_t* k, const float& v, float, float) { writeInt(k, (int)std::lround(v * 100)); });
+}
 
-static const UINT WM_APPBAR = WM_APP + 1, WM_REFRESH = WM_APP + 2;
-enum { TICK = 1, SETTLE, HOVER, UNHOVER, QUIET };
-enum { M_REPLACE = 1, M_GLASS = 10, M_AUTOSTART = 20, M_QUIT, M_NEW, M_CLOSE };
 static const wchar_t RUN[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-
-struct Bar {
-    HWND hwnd = nullptr;
-    Settings set;
-    Scene scene;
-    Painter paint;
-    float scale = 1;
-    bool away = false;  // a full-screen program is in front
-    bool docked = false; // Windows keeps other windows off our strip
-    bool dirty = true;
-    UINT taskbarCreated = 0;
-    RECT last{};
-
-    Com<IWICImagingFactory> wic;
-    Gfx gfx;
-    Surface surface;
-    Preview preview;
-    std::wstring hoverKey; // what the pointer rests on
-    float downX = 0;
-
-    int px(float v) const { return (int)std::lround(v * scale); }
-    int iconPx() const { return px(ICON * 1.34f); }
-
-    HRESULT graphics();
-    void frame(float dt);
-    void placeWindow();
-    void style();
-    void hovering();
-    void openPreview();
-    void drop(bool keep);
-    void scroll(int steps);
-    App* find(const std::wstring& key);
-    void dock(bool on);
-    void setReplace(bool on);
-    void checkFullscreen();
-    void refresh();
-    void click(int what);
-    void menu(int what);
-};
-static Bar bar;
-
-HRESULT Bar::graphics() {
-    for (auto& a : scene.apps) a.bitmap.reset();
-    preview.bitmap.reset();
-    surface.drop();
-    preview.surface.drop();
-    HRESULT hr = gfx.init();
-    if (FAILED(hr)) return hr;
-    // As wide as the screen once and for all: both can grow without new buffers.
-    MONITORINFO m{sizeof m};
-    GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &m);
-    int w = m.rcMonitor.right - m.rcMonitor.left;
-    if (FAILED(hr = gfx.make(surface, hwnd, w, px(BAR_H)))) return hr;
-    return gfx.make(preview.surface, preview.hwnd, w, px(180));
-}
-
-void Bar::frame(float dt) {
-    if (scene.inside) {
-        // The bar may have moved under a resting pointer.
-        POINT p;
-        GetCursorPos(&p);
-        ScreenToClient(hwnd, &p);
-        scene.mouseX = p.x / scale;
-    }
-    scene.step(dt);
-    placeWindow();
-    preview.step(dt);
-    if (!surface.target) return;
-    preview.draw(gfx, paint);
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    gfx.begin(surface, scale);
-    paint.draw(gfx.dc.p, scene, now);
-    // Waits for the screen, whatever its refresh rate. It fails when the graphics driver was reset.
-    if (FAILED(gfx.end(surface, true))) graphics();
-}
-
-void Bar::placeWindow() {
-    MONITORINFO m{sizeof m};
-    GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &m);
-    int w = std::min(px(std::max(scene.width.x, 60.f)), surface.w ? surface.w : 99999), h = px(BAR_H);
-    int x = (m.rcMonitor.left + m.rcMonitor.right - w) / 2;
-    int bottom = set.replace ? m.rcMonitor.bottom : m.rcWork.bottom;
-    RECT r{x, bottom - h - px(8), x + w, bottom - px(8)};
-    if (EqualRect(&r, &last)) return;
-    last = r;
-    SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_NOCOPYBITS);
-}
-
-void Bar::style() {
-    glass(hwnd, set.glass);
-    glass(preview.hwnd, set.glass);
-}
-
-App* Bar::find(const std::wstring& key) {
-    auto it = std::find_if(scene.apps.begin(), scene.apps.end(), [&](const App& a) { return a.key == key; });
-    return it == scene.apps.end() ? nullptr : &*it;
-}
-void Bar::openPreview() {
-    App* a = find(hoverKey);
-    if (!a || a->gone || !scene.drag.empty()) return;
-    MONITORINFO m{sizeof m};
-    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &m);
-    preview.show(*a, (last.left - m.rcMonitor.left) / scale + a->x, m.rcMonitor, last.top, scale, paint);
-    dirty = true;
-}
-void Bar::hovering() {
-    int on = scene.drag.empty() && scene.pressed == Scene::NONE ? scene.hit(scene.mouseX) : Scene::NONE;
-    std::wstring key = on >= 0 ? scene.apps[on].key : L"";
-    if (key == hoverKey) return;
-    hoverKey = key;
-    KillTimer(hwnd, HOVER);
-    if (!key.empty()) {
-        KillTimer(hwnd, UNHOVER);
-        SetTimer(hwnd, HOVER, preview.want ? 50 : 380, nullptr);
-    } else if (preview.want) {
-        SetTimer(hwnd, UNHOVER, 220, nullptr);
-    }
-}
-// The end of a drag. The icon glides from the pointer into its new place.
-void Bar::drop(bool keep) {
-    if (scene.drag.empty()) return;
-    scene.drag.clear();
-    dirty = true;
-    if (!keep) return;
-    std::wstring all;
-    for (auto& a : scene.apps) all += a.key + L"|";
-    WritePrivateProfileStringW(L"winglass", L"order", all.c_str(), settingsFile().c_str());
-}
-static void sortApps(std::vector<App>& apps) {
-    std::vector<wchar_t> b(32767);
-    GetPrivateProfileStringW(L"winglass", L"order", L"", b.data(), (DWORD)b.size(), settingsFile().c_str());
-    std::wstring all = L"|" + std::wstring(b.data());
-    auto at = [&](const App& a) { return all.find(L"|" + a.key + L"|"); }; // new ones go last
-    std::stable_sort(apps.begin(), apps.end(), [&](const App& a, const App& c) { return at(a) < at(c); });
-}
-void Bar::scroll(int steps) {
-    float level;
-    if (!changeVolume(steps * .02f, level, scene.muted)) return;
-    if (scene.volumeA.x < .02f) scene.volume.x = level - steps * .02f;
-    scene.volume.to = level;
-    scene.volumeA.to = 1;
-    SetTimer(hwnd, QUIET, 1200, nullptr);
-    dirty = true;
-}
-
-void Bar::dock(bool on) {
-    APPBARDATA d{};
-    d.cbSize = sizeof d;
-    d.hWnd = hwnd;
-    d.uCallbackMessage = WM_APPBAR;
-    if (on) {
-        if (!docked) SHAppBarMessage(ABM_NEW, &d);
-        MONITORINFO m{sizeof m};
-        GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &m);
-        d.uEdge = ABE_BOTTOM;
-        d.rc = m.rcMonitor;
-        d.rc.top = d.rc.bottom - px(BAR_H + 16);
-        SHAppBarMessage(ABM_SETPOS, &d);
-    } else if (docked) {
-        SHAppBarMessage(ABM_REMOVE, &d);
-    }
-    docked = on;
-}
-void Bar::setReplace(bool on) {
-    set.replace = on;
-    if (on) {
-        // Without its watcher the taskbar is not touched.
-        startWatcher();
-        hideTaskbar();
-    } else {
-        restoreTaskbar();
-    }
-    dock(on);
-    writeInt(L"replace", on);
-    dirty = true;
-}
-void Bar::checkFullscreen() {
-    HWND f = GetForegroundWindow();
-    bool full = false;
-    if (f && f != hwnd) {
-        wchar_t c[64] = L"";
-        GetClassNameW(f, c, 64);
-        RECT r;
-        MONITORINFO m{sizeof m};
-        GetWindowRect(f, &r);
-        HMONITOR mon = MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(mon, &m);
-        full = mon == MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY) && lstrcmpW(c, L"Progman") && lstrcmpW(c, L"WorkerW") && !(GetWindowLongPtrW(f, GWL_STYLE) & WS_CAPTION) &&
-               r.left <= m.rcMonitor.left && r.top <= m.rcMonitor.top && r.right >= m.rcMonitor.right && r.bottom >= m.rcMonitor.bottom &&
-               lstrcmpW(c, L"Windows.UI.Core.CoreWindow") && lstrcmpW(c, L"XamlExplorerHostIslandWindow");
-    }
-    if (full != away) {
-        away = full;
-        if (full) preview.hide(), preview.a.jump(0), preview.step(0);
-        ShowWindow(hwnd, full ? SW_HIDE : SW_SHOWNA);
-    }
-}
-void Bar::refresh() {
-    HWND f = GetForegroundWindow();
-    if (f != hwnd && f != scene.front) scene.front = f, dirty = true;
-    if (refreshApps(scene.apps, hwnd, wic.p, iconPx())) {
-        dirty = true;
-        if (preview.want) {
-            // A window came or went while its picture was showing.
-            App* a = find(preview.key);
-            std::wstring was = hoverKey;
-            hoverKey = preview.key;
-            if (a && !a->gone && (!a->windows.empty() || preview.tiles.empty())) openPreview();
-            else preview.hide();
-            hoverKey = was;
-        }
-    }
-}
-
-static void combo(WORD key) {
-    INPUT i[4]{};
-    for (auto& k : i) k.type = INPUT_KEYBOARD;
-    i[0].ki.wVk = i[3].ki.wVk = VK_LWIN;
-    i[1].ki.wVk = i[2].ki.wVk = key;
-    i[2].ki.dwFlags = i[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(4, i, sizeof(INPUT));
-}
-void Bar::click(int what) {
-    if (what == Scene::START) {
-        INPUT i[2]{};
-        i[0].type = i[1].type = INPUT_KEYBOARD;
-        i[0].ki.wVk = i[1].ki.wVk = VK_LWIN;
-        i[1].ki.dwFlags = KEYEVENTF_KEYUP;
-        SendInput(2, i, sizeof(INPUT));
-    } else if (what == Scene::QUICK) {
-        combo('A');
-    } else if (what == Scene::CLOCK) {
-        combo('N');
-    } else if (what >= 0 && what < (int)scene.apps.size()) {
-        App& a = scene.apps[what];
-        if (a.windows.empty()) a.hop.v = 190;
-        showApp(a, scene.front);
-    }
-}
-static bool autostart() { return RegGetValueW(HKEY_CURRENT_USER, RUN, L"WinGlass", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS; }
-static void setAutostart(bool on) {
+bool autostart() { return RegGetValueW(HKEY_CURRENT_USER, RUN, L"WinGlass", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS; }
+void setAutostart(bool on) {
     if (!on) {
         RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, L"WinGlass");
         return;
@@ -293,144 +70,195 @@ static void setAutostart(bool on) {
     std::wstring v = L"\"" + std::wstring(exe) + L"\"";
     RegSetKeyValueW(HKEY_CURRENT_USER, RUN, L"WinGlass", REG_SZ, v.c_str(), (DWORD)(v.size() + 1) * 2);
 }
-void Bar::menu(int what) {
-    preview.hide();
-    KillTimer(hwnd, HOVER);
-    dirty = true;
-    bool app = what >= 0 && what < (int)scene.apps.size();
-    std::wstring key = app ? scene.apps[what].key : L"";
-    HMENU m = CreatePopupMenu();
-    if (app) {
-        AppendMenuW(m, MF_STRING, M_NEW, (L"Open " + scene.apps[what].name).c_str());
-        if (!scene.apps[what].windows.empty()) AppendMenuW(m, MF_STRING, M_CLOSE, scene.apps[what].windows.size() > 1 ? L"Close all windows" : L"Close window");
-    } else {
-        AppendMenuW(m, MF_STRING | (set.replace ? MF_CHECKED : 0), M_REPLACE, L"Hide the Windows taskbar");
-        HMENU g = CreatePopupMenu();
-        const wchar_t* names[] = {L"Frosted", L"Clear", L"Windows 11 material"};
-        for (int i = 0; i < 3; i++) AppendMenuW(g, MF_STRING | (set.glass == i ? MF_CHECKED : 0), M_GLASS + i, names[i]);
-        AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(g), L"Glass");
-        AppendMenuW(m, MF_STRING | (autostart() ? MF_CHECKED : 0), M_AUTOSTART, L"Start with Windows");
-        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, M_QUIT, L"Quit WinGlass");
-    }
-    POINT p;
-    GetCursorPos(&p);
-    SetForegroundWindow(hwnd); // or the menu would not close when clicking elsewhere
-    int r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_CENTERALIGN, p.x, last.top - px(6), 0, hwnd, nullptr);
-    DestroyMenu(m);
-    // The list may have changed while the menu was open.
-    auto it = std::find_if(scene.apps.begin(), scene.apps.end(), [&](const App& a) { return a.key == key; });
-    if (r == M_REPLACE) setReplace(!set.replace);
-    else if (r >= M_GLASS && r < M_GLASS + 3) writeInt(L"glass", set.glass = r - M_GLASS), style();
-    else if (r == M_AUTOSTART) setAutostart(!autostart());
-    else if (r == M_QUIT) DestroyWindow(hwnd);
-    else if (r == M_NEW && it != scene.apps.end()) it->hop.v = 190, startApp(*it);
-    else if (r == M_CLOSE && it != scene.apps.end()) closeApp(*it);
-    dirty = true;
+void sendKey(WORD key) {
+    INPUT i[4]{};
+    UINT n = 0;
+    auto add = [&](WORD k, bool up) {
+        i[n].type = INPUT_KEYBOARD;
+        i[n].ki.wVk = k;
+        i[n].ki.dwExtraInfo = 0x57474C53; // ours: the listener for the Windows key lets it pass
+        i[n++].ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+    };
+    add(VK_LWIN, false);
+    if (key) add(key, false), add(key, true);
+    add(VK_LWIN, true);
+    SendInput(n, i, sizeof(INPUT));
 }
 
-static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == bar.taskbarCreated && m) {
+// ---- everything together
+
+void Shared::style() {
+    // The colour of the wallpaper only shines through; the glass stays dark enough to read on.
+    Rgb plain{.11f, .11f, .125f}, t = set.wallpaper ? palette.tint : plain, a = set.wallpaper ? palette.accent : Rgb{1, 1, 1};
+    paint.r.to = a.r, paint.g.to = a.g, paint.b.to = a.b;
+    for (auto& b : bars) glass(b->hwnd, set.glass, t, set.tint);
+    // Panels carry text and need more cover.
+    float more = std::min(1.f, set.tint + .25f);
+    for (HWND h : {preview.hwnd, start.hwnd, settings.hwnd}) glass(h, set.glass, t, more);
+    dirty = true;
+}
+void Shared::readings() {
+    Readings r = lastReading();
+    for (auto& b : bars) {
+        std::vector<std::wstring> was, is;
+        for (auto& g : b->scene.gauges) was.push_back(g.text);
+        b->scene.read(r, set.stats, set.claude);
+        for (auto& g : b->scene.gauges) is.push_back(g.text);
+        if (was != is) b->dirty = true;
+    }
+}
+void Shared::apply() {
+    Spring::bounce = set.bounce;
+    listenForWin(set.winKey && set.ownStart);
+    readings();
+    style();
+}
+void Shared::setReplace(bool on) {
+    set.replace = on;
+    if (on) {
+        // Without its watcher the taskbar is not touched.
+        startWatcher();
+        hideTaskbar();
+    } else {
+        restoreTaskbar();
+    }
+    for (auto& b : bars) b->dock(on);
+    dirty = true;
+}
+void Shared::refresh() {
+    auto open = openWindows();
+    for (auto& b : bars) {
+        b->refresh(open);
+        // The highest window on this screen decides, so a game on one keeps its screen while you work on the other.
+        bool full = false;
+        for (auto& o : open) {
+            if (IsIconic(o.window) || MonitorFromWindow(o.window, MONITOR_DEFAULTTONEAREST) != b->monitor) continue;
+            RECT r;
+            GetWindowRect(o.window, &r);
+            full = (GetWindowLongPtrW(o.window, GWL_STYLE) & WS_CAPTION) != WS_CAPTION && r.left <= b->area.left && r.top <= b->area.top && r.right >= b->area.right && r.bottom >= b->area.bottom;
+            break;
+        }
+        b->setAway(full);
+    }
+}
+void Shared::scroll(int steps) {
+    float level;
+    bool muted;
+    if (!changeVolume(steps * .02f, level, muted)) return;
+    for (auto& b : bars) {
+        auto& s = b->scene;
+        if (s.volumeA.x < .02f) s.volume.x = level - steps * .02f;
+        s.volume.to = level;
+        s.volumeA.to = 1;
+        s.muted = muted;
+        b->dirty = true;
+    }
+    SetTimer(host, QUIET, 1200, nullptr);
+}
+HRESULT Shared::graphics() {
+    for (auto& b : bars) b->surface.drop();
+    for (Surface* s : {&preview.surface, &start.surface, &settings.surface}) s->drop();
+    preview.bitmap.reset();
+    for (auto& i : start.all) i->bitmap.reset();
+    return gfx.init();
+}
+void Shared::screens() {
+    rebuild = false;
+    preview.hide();
+    preview.a.jump(0);
+    preview.step(0);
+    start.close();
+    over = nullptr;
+    bars.clear();
+    forgetIcons();
+    if (FAILED(graphics())) return;
+    std::vector<HMONITOR> all{MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)};
+    if (set.allScreens)
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM l) -> BOOL {
+            auto& v = *reinterpret_cast<std::vector<HMONITOR>*>(l);
+            if (m != v[0]) v.push_back(m);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&all));
+    float scale = 1;
+    LONG widest = 0;
+    for (HMONITOR m : all) {
+        auto b = std::make_unique<Bar>();
+        if (!b->create(m)) continue;
+        scale = std::max(scale, b->scale);
+        widest = std::max(widest, b->area.right - b->area.left);
+        bars.push_back(std::move(b));
+    }
+    if (widest) gfx.make(preview.surface, preview.hwnd, widest, (int)(180 * scale));
+    refresh();
+    readings();
+    if (set.replace) for (auto& b : bars) b->dock(true);
+    style();
+    for (auto& b : bars) {
+        b->scene.width.x = 180;
+        b->place();
+        SendMessageW(b->hwnd, WM_NCACTIVATE, TRUE, 0);
+        if (!b->away) ShowWindow(b->hwnd, SW_SHOWNA);
+    }
+    if (settings.want && !bars.empty()) settings.close();
+}
+
+static UINT taskbarCreated;
+static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == taskbarCreated && m) {
         // Explorer has started again and knows nothing of us.
-        bar.docked = false;
-        if (bar.set.replace) hideTaskbar(), bar.dock(true);
+        for (auto& b : app.bars) b->docked = false;
+        if (app.set.replace) {
+            hideTaskbar();
+            for (auto& b : app.bars) b->dock(true);
+        }
         return 0;
     }
     switch (m) {
-    case WM_NCCALCSIZE: return 0;
-    case WM_NCACTIVATE: return DefWindowProcW(h, m, TRUE, -1); // the material fades on inactive windows
-    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
-    case WM_ERASEBKGND: return 1;
-    case WM_MOUSEMOVE: {
-        if (!bar.scene.inside) {
-            TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0};
-            TrackMouseEvent(&t);
-        }
-        bar.scene.inside = true;
-        bar.scene.mouseX = GET_X_LPARAM(l) / bar.scale;
-        if (bar.scene.pressed >= 0 && bar.scene.pressed < (int)bar.scene.apps.size() && w & MK_LBUTTON && std::fabs(bar.scene.mouseX - bar.downX) > 6) {
-            bar.scene.drag = bar.scene.apps[bar.scene.pressed].key;
-            bar.scene.pressed = Scene::NONE;
-        }
-        bar.hovering();
-        bar.dirty = true;
-        return 0;
-    }
-    case WM_MOUSELEAVE:
-        bar.scene.inside = false;
-        bar.scene.pressed = Scene::NONE;
-        bar.hoverKey.clear();
-        KillTimer(h, HOVER);
-        if (bar.preview.want) SetTimer(h, UNHOVER, 220, nullptr);
-        bar.dirty = true;
-        return 0;
-    case WM_LBUTTONDOWN:
-        bar.downX = GET_X_LPARAM(l) / bar.scale;
-        bar.scene.pressed = bar.scene.hit(bar.downX);
-        KillTimer(h, HOVER);
-        bar.preview.hide();
-        SetCapture(h);
-        bar.dirty = true;
-        return 0;
-    case WM_LBUTTONUP: {
-        int on = bar.scene.hit(GET_X_LPARAM(l) / bar.scale), was = bar.scene.pressed;
-        bar.scene.pressed = Scene::NONE;
-        bar.dirty = true;
-        bool dragged = !bar.scene.drag.empty();
-        bar.drop(true);
-        ReleaseCapture();
-        if (!dragged && on != Scene::NONE && on == was) bar.click(on);
-        return 0;
-    }
-    case WM_CAPTURECHANGED: bar.drop(false); return 0;
-    case WM_MOUSEWHEEL: {
-        // Fine wheels and touchpads send parts of a step.
-        static int rest;
-        rest += GET_WHEEL_DELTA_WPARAM(w);
-        if (int n = rest / WHEEL_DELTA) rest -= n * WHEEL_DELTA, bar.scroll(n);
-        return 0;
-    }
-    case WM_MBUTTONUP: {
-        int on = bar.scene.hit(GET_X_LPARAM(l) / bar.scale);
-        if (on >= 0) bar.scene.apps[on].hop.v = 190, startApp(bar.scene.apps[on]), bar.dirty = true;
-        return 0;
-    }
-    case WM_RBUTTONUP: bar.menu(bar.scene.hit(GET_X_LPARAM(l) / bar.scale)); return 0;
     case WM_REFRESH: SetTimer(h, SETTLE, 40, nullptr); return 0;
-    case WM_TIMER:
-        if (w == HOVER || w == UNHOVER || w == QUIET) {
-            KillTimer(h, w);
+    case WM_READING: app.readings(); return 0;
+    case WM_FOUND:
+        if (w) app.start.take();
+        app.start.dirty = true;
+        return 0;
+    case WM_WINKEY:
+        if (!app.bars.empty()) {
+            // On the screen the pointer is on.
             POINT p;
             GetCursorPos(&p);
-            if (w == HOVER) bar.openPreview();
-            else if (w == QUIET) bar.scene.volumeA.to = 0;
-            else if (WindowFromPoint(p) != bar.preview.hwnd && bar.hoverKey.empty()) bar.preview.hide();
-            bar.dirty = true;
-            return 0;
+            Bar* b = app.bars[0].get();
+            for (auto& o : app.bars) if (o->monitor == MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)) b = o.get();
+            app.start.toggle(*b);
         }
-        if (w == SETTLE) KillTimer(h, SETTLE);
-        bar.refresh();
-        bar.checkFullscreen();
+        return 0;
+    case WM_TIMER:
+        if (w == QUIET) {
+            KillTimer(h, w);
+            for (auto& b : app.bars) b->scene.volumeA.to = 0, b->dirty = true;
+        } else if (w == SURE) {
+            KillTimer(h, w);
+            app.start.sure = -1;
+            app.start.dirty = true;
+        } else {
+            if (w == SETTLE) KillTimer(h, w);
+            app.refresh();
+        }
         if (w == TICK) {
-            if (bar.set.replace) hideTaskbar(); // Explorer shows it again now and then
-            bar.dirty = true;                   // the clock
+            if (app.set.replace) hideTaskbar(); // Explorer shows it again now and then
+            static WORD minute = 99;
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            if (t.wMinute != minute) minute = t.wMinute, app.dirty = true;
+            if (app.set.wallpaper && wallpaperChanged()) app.palette = wallpaperColours(app.wic.p), app.style();
+            for (auto& b : app.bars) b->place(); // the free area may have changed
         }
         return 0;
-    case WM_DISPLAYCHANGE:
-    case WM_DPICHANGED:
-        bar.scale = GetDpiForWindow(h) / 96.f;
-        bar.preview.hide();
-        bar.graphics();
-        if (bar.docked) bar.dock(true);
-        bar.last = {};
-        bar.dirty = true;
-        return 0;
-    case WM_SETTINGCHANGE: bar.dirty = true; return 0;
+    case WM_DISPLAYCHANGE: app.rebuild = true; return 0;
     case WM_ENDSESSION:
         if (w) restoreTaskbar();
         return 0;
+    case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_DESTROY:
-        bar.dock(false);
+        app.bars.clear();
         restoreTaskbar();
         PostQuitMessage(0);
         return 0;
@@ -438,7 +266,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 static LRESULT CALLBACK previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    Preview& p = bar.preview;
+    Preview& p = app.preview;
+    HWND bar = app.over ? app.over->hwnd : nullptr;
     switch (m) {
     case WM_NCCALCSIZE: return 0;
     case WM_NCACTIVATE: return DefWindowProcW(h, m, TRUE, -1);
@@ -447,15 +276,15 @@ static LRESULT CALLBACK previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0};
         TrackMouseEvent(&t);
-        KillTimer(bar.hwnd, UNHOVER);
+        if (bar) KillTimer(bar, UNHOVER);
         int on = p.hit(GET_X_LPARAM(l), GET_Y_LPARAM(l), nullptr);
-        if (on != p.hover) p.hover = on, bar.dirty = true;
+        if (on != p.hover) p.hover = on, app.dirty = true;
         return 0;
     }
     case WM_MOUSELEAVE:
         p.hover = -1;
-        bar.dirty = true;
-        SetTimer(bar.hwnd, UNHOVER, 220, nullptr);
+        app.dirty = true;
+        if (bar) SetTimer(bar, UNHOVER, 220, nullptr);
         return 0;
     case WM_MBUTTONUP:
     case WM_LBUTTONUP: {
@@ -469,7 +298,7 @@ static LRESULT CALLBACK previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (IsIconic(v)) ShowWindowAsync(v, SW_RESTORE);
             SetForegroundWindow(v);
             p.hide();
-            bar.dirty = true;
+            app.dirty = true;
         }
         return 0;
     }
@@ -477,7 +306,10 @@ static LRESULT CALLBACK previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 static void CALLBACK noticed(HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG, DWORD, DWORD) {
-    if (object == OBJID_WINDOW && w && w != bar.hwnd && w != bar.preview.hwnd && bar.hwnd) PostMessageW(bar.hwnd, WM_REFRESH, 0, 0);
+    if (object != OBJID_WINDOW || !w || !app.host) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) PostMessageW(app.host, WM_REFRESH, 0, 0);
 }
 
 // ---- a picture of the bar, for tests and the README
@@ -501,6 +333,9 @@ static int shot(const wchar_t* path) {
         s.apps.push_back(a);
     }
     s.front = reinterpret_cast<HWND>((INT_PTR)3);
+    Readings now_;
+    now_.cpu = 12, now_.ram = 46, now_.gpu = 88, now_.gpuTemp = 61, now_.five = 42, now_.week = 18;
+    s.read(now_, true, true);
     for (int i = 0; i < 120; i++) s.step(1 / 60.f);
     s.inside = true;
     s.mouseX = s.apps[2].x + 6;
@@ -535,49 +370,53 @@ static int shot(const wchar_t* path) {
     return ok ? 0 : 5;
 }
 
-static int run(HINSTANCE inst) {
+static HWND window(WNDPROC p, const wchar_t* name, const wchar_t* title, DWORD ex) {
+    WNDCLASSEXW c{};
+    c.cbSize = sizeof c;
+    c.lpfnWndProc = p;
+    c.hInstance = app.inst;
+    c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    c.lpszClassName = name;
+    RegisterClassExW(&c);
+    return CreateWindowExW(ex | WS_EX_TOOLWINDOW, name, title, WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, app.inst, nullptr);
+}
+static int run() {
     HANDLE one = CreateMutexW(nullptr, FALSE, L"Local\\WinGlass");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     restoreTaskbar(); // left over from a copy that died together with its watcher
-    bar.set.glass = std::clamp(readInt(L"glass", 0), 0, 2);
-    bar.taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-
-    WNDCLASSEXW c{sizeof c};
-    c.lpfnWndProc = proc;
-    c.hInstance = inst;
-    c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    c.lpszClassName = L"WinGlassBar";
-    RegisterClassExW(&c);
-    bar.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, L"WinGlass", WS_POPUP, 0, 0, 100, 56, nullptr, nullptr, inst, nullptr);
-    c.lpfnWndProc = previewProc;
-    c.lpszClassName = L"WinGlassPreview";
-    RegisterClassExW(&c);
-    bar.preview.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, L"WinGlass preview", WS_POPUP, 0, 0, 100, 56, bar.hwnd, nullptr, inst, nullptr);
-    if (!bar.hwnd || !bar.preview.hwnd) return 1;
-    bar.scale = GetDpiForWindow(bar.hwnd) / 96.f;
-    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), bar.wic.pv());
-    if (SUCCEEDED(hr)) hr = bar.paint.init();
-    if (SUCCEEDED(hr)) hr = bar.graphics();
+    app.set.load();
+    loadPins();
+    taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), app.wic.pv());
+    if (SUCCEEDED(hr)) hr = app.paint.init();
+    if (SUCCEEDED(hr)) hr = app.gfx.init();
+    app.host = window(hostProc, L"WinGlassHost", L"WinGlass host", 0);
+    app.preview.hwnd = window(previewProc, L"WinGlassPreview", L"WinGlass preview", WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP);
+    if (!app.host || !app.preview.hwnd || !app.start.create(L"WinGlass Start") || !app.settings.create(L"WinGlass settings")) hr = E_FAIL;
+    if (SUCCEEDED(hr)) {
+        wallpaperChanged();
+        app.palette = wallpaperColours(app.wic.p);
+        if (app.set.replace) app.setReplace(true);
+        app.screens();
+        if (app.bars.empty()) hr = E_FAIL;
+    }
     if (FAILED(hr)) {
+        restoreTaskbar();
         wchar_t t[96];
         wsprintfW(t, L"WinGlass could not start its graphics (error 0x%08X).", (unsigned)hr);
         if (!GetEnvironmentVariableW(L"WINGLASS_TEST", nullptr, 0)) MessageBoxW(nullptr, t, L"WinGlass", MB_ICONERROR);
         return 1;
     }
-    bar.style();
-    SendMessageW(bar.hwnd, WM_NCACTIVATE, TRUE, 0);
-    SendMessageW(bar.preview.hwnd, WM_NCACTIVATE, TRUE, 0);
-    bar.scene.apps = pinnedApps(bar.wic.p, bar.iconPx());
-    bar.refresh();
-    sortApps(bar.scene.apps);
-    if (readInt(L"replace", 0)) bar.setReplace(true);
-    bar.scene.width.x = 180;
-    bar.placeWindow();
-    ShowWindow(bar.hwnd, SW_SHOWNA);
-    SetTimer(bar.hwnd, TICK, 1000, nullptr);
+    app.apply();
+    app.paint.r.jump(app.paint.r.to), app.paint.g.jump(app.paint.g.to), app.paint.b.jump(app.paint.b.to);
+    for (HWND h : {app.preview.hwnd, app.start.hwnd, app.settings.hwnd}) SendMessageW(h, WM_NCACTIVATE, TRUE, 0);
+    SetTimer(app.host, TICK, 1000, nullptr);
+    startSensing(app.host, WM_READING);
+    app.start.scan();
     HWINEVENTHOOK hooks[] = {
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, noticed, 0, 0, WINEVENT_OUTOFCONTEXT),
         SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, nullptr, noticed, 0, 0, WINEVENT_OUTOFCONTEXT),
+        SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, nullptr, noticed, 0, 0, WINEVENT_OUTOFCONTEXT),
     };
 
     LARGE_INTEGER hz, was, now;
@@ -594,29 +433,53 @@ static int run(HINSTANCE inst) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
-        if ((moving || bar.dirty) && !bar.away) {
-            QueryPerformanceCounter(&now);
-            // After a rest there is no "last frame" to measure from.
-            float dt = moving ? std::min(.05f, (float)(now.QuadPart - was.QuadPart) / hz.QuadPart) : 1 / 120.f;
-            was = now;
-            bar.dirty = false;
-            bar.frame(dt);
-            moving = !bar.scene.still() || !bar.preview.still();
-        } else {
-            moving = false;
+        if (app.rebuild) app.screens();
+        bool work = moving || app.dirty || app.start.dirty || app.settings.dirty;
+        for (auto& b : app.bars) work |= b->dirty && !b->away;
+        if (!work) {
             WaitMessage(); // nothing moves, nothing runs
+            continue;
         }
+        QueryPerformanceCounter(&now);
+        // After a rest there is no "last frame" to measure from.
+        float dt = moving ? std::min(.05f, (float)(now.QuadPart - was.QuadPart) / hz.QuadPart) : 1 / 120.f;
+        was = now;
+        bool all = app.dirty;
+        app.dirty = moving = false;
+        for (Spring* s : {&app.paint.r, &app.paint.g, &app.paint.b}) {
+            s->step(dt);
+            if (!s->rest()) moving = all = true;
+        }
+        app.preview.step(dt);
+        moving |= !app.preview.still();
+        moving |= app.start.step(dt);
+        moving |= app.settings.step(dt);
+        std::vector<Bar*> draw;
+        for (auto& b : app.bars) {
+            if (b->away) continue;
+            bool more = b->step(dt);
+            moving |= more;
+            if (more || all || b->dirty) draw.push_back(b.get());
+        }
+        app.preview.draw(app.gfx, app.paint);
+        for (Panel* p : {(Panel*)&app.start, (Panel*)&app.settings}) if (p->dirty || all) p->draw();
+        // One window waits for the screen, whatever its refresh rate. Waiting for several would add up.
+        if (draw.empty() && moving && !app.bars.empty() && !app.bars[0]->away) draw.push_back(app.bars[0].get());
+        for (size_t i = 0; i < draw.size(); i++) draw[i]->draw(i + 1 == draw.size());
+        if (draw.empty() && moving) DwmFlush();
     }
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    app.inst = inst;
     int n = 0, r;
     PWSTR* arg = CommandLineToArgvW(GetCommandLineW(), &n);
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     if (n > 2 && !lstrcmpW(arg[1], L"--watch")) watch((DWORD)_wtoi(arg[2])), r = 0;
     else if (n > 1 && !lstrcmpW(arg[1], L"--restore")) restoreTaskbar(), r = 0;
     else if (n > 2 && !lstrcmpW(arg[1], L"--shot")) r = shot(arg[2]);
-    else r = run(inst);
+    else if (n > 2 && !lstrcmpW(arg[1], L"--probe")) r = probe(arg[2]);
+    else r = run();
     // The process ends here; Windows cleans up faster and more safely than we could.
     ExitProcess(r);
 }

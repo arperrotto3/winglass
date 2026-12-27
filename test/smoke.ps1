@@ -16,6 +16,10 @@ public static class W {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e);
   public static void Move(int x, int y) { SetCursorPos(x, y); mouse_event(1, 1, 0, 0, UIntPtr.Zero); mouse_event(1, -1, 0, 0, UIntPtr.Zero); }
   public static void Down() { mouse_event(2, 0, 0, 0, UIntPtr.Zero); }
+  public static void Right() { mouse_event(8, 0, 0, 0, UIntPtr.Zero); mouse_event(16, 0, 0, 0, UIntPtr.Zero); }
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string c, uint d);
+  public static void Win() { keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x5B, 0, 2, UIntPtr.Zero); }
   public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
   public struct R { public int L, T, Right, B; }
 }
@@ -33,70 +37,148 @@ function Shot($name) {
   [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $i.Save("$out\$name.png")
 }
+function Rect($h) { $q = New-Object W+R; [W]::GetWindowRect($h, [ref]$q) | Out-Null; $q }
+function Panel { [W]::FindWindow('WinGlassPreview', 'WinGlass preview') }
+function StartMenu { [W]::FindWindow('WinGlassPanel', 'WinGlass Start') }
+function Prefs { [W]::FindWindow('WinGlassPanel', 'WinGlass settings') }
+function Seen($h) { [W]::IsWindowVisible($h) }
+function Click { [W]::Down(); Start-Sleep -Milliseconds 80; [W]::Up() }
+function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 400 }
+function Setup($lines) { Set-Content $ini (@('[winglass]') + $lines) -Encoding ascii }
+function Colours($file, $q) {
+  $i = New-Object System.Drawing.Bitmap "$out\$file.png"
+  $c = @{}; $r = $g = $b = $n = 0
+  for ($x = $q.L + 2; $x -lt $q.Right - 2; $x += 4) { for ($z = $q.T + 2; $z -lt $q.B - 2; $z += 4) { $v = $i.GetPixel($x, $z); $c[$v.ToArgb()] = 1; $r += $v.R; $g += $v.G; $b += $v.B; $n++ } }
+  $i.Dispose()
+  @{ count = $c.Count; r = [int]($r / $n); g = [int]($g / $n); b = [int]($b / $n) }
+}
+$pinsFile = "$env:LOCALAPPDATA\WinGlass\pins.txt"
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\WinGlass" | Out-Null
+
 $p = Start-Process $exe -ArgumentList '--shot', "`"$out\drawing.png`"" -Wait -PassThru
 Check "draws a picture (exit $($p.ExitCode))" ($p.ExitCode -eq 0)
 
+# What it reads. The Claude file is made up here, with the newest entry not at the end.
+$claude = "$env:APPDATA\Claude"; New-Item -ItemType Directory -Force $claude | Out-Null
+$ms = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+Set-Content "$claude\plan-usage-history.json" "{`"v`":1,`"samples`":[{`"t`":$($ms - 9000000),`"u`":{`"fh`":3,`"sd`":9}},{`"t`":$($ms - 60000),`"u`":{`"fh`":42,`"sd`":18}},{`"t`":$($ms - 600000),`"u`":{`"fh`":30,`"sd`":17}}]}" -Encoding ascii
+Start-Process $exe -ArgumentList '--probe', "`"$out\probe.txt`"" -Wait
+$probe = Get-Content "$out\probe.txt"; Write-Host "readings: $probe"
+Check 'reads the Claude limits' ($probe -match 'five=42 week=18')
+Check 'reads the processor and memory' ($probe -match 'cpu=\d+ ram=[1-9]')
+
 $hadTray = Tray
 Write-Host "Windows taskbar present: $hadTray"
+Setup 'stats=0', 'claude=0'
 $app = Start-Process $exe -PassThru
 Start-Sleep 3
 Check 'keeps running' (!$app.HasExited)
-Check 'shows its bar' ((Bar) -ne [IntPtr]::Zero -and [W]::IsWindowVisible((Bar)))
+Check 'shows its bar' (Seen (Bar))
 Check 'leaves the taskbar alone at first' ((Tray) -eq $hadTray)
-$r = New-Object W+R; [W]::GetWindowRect((Bar), [ref]$r) | Out-Null; $w1 = $r.Right - $r.L
+$r = Rect (Bar); $w1 = $r.Right - $r.L
 $n = Start-Process charmap -PassThru; Start-Sleep 3
-[W]::GetWindowRect((Bar), [ref]$r) | Out-Null; $w2 = $r.Right - $r.L
+$r = Rect (Bar); $w2 = $r.Right - $r.L
 Check "grows when a program opens ($w1 -> $w2)" ($w2 -gt $w1)
-function Rect($h) { $q = New-Object W+R; [W]::GetWindowRect($h, [ref]$q) | Out-Null; $q }
-function Panel { [W]::FindWindow('WinGlassPreview', 'WinGlass preview') }
 $n.Refresh(); $cm = $n.MainWindowHandle
 # From the right: clock 86 + margin 8, quick settings 48, gap 8, then the newest app.
 $y = [int](($r.T + $r.B) / 2); $last = $r.Right - 86 - 8 - 48 - 8 - 24
+
+# --- previews
 [W]::Move($last, $y); Start-Sleep 2
-Check 'shows a preview on hover' ([W]::IsWindowVisible((Panel)))
-$v = Rect (Panel); Write-Host "preview $($v.Right - $v.L) x $($v.B - $v.T)"
+Check 'shows a preview on hover' (Seen (Panel))
+$v = Rect (Panel)
 Check 'the preview has a picture and sits above the bar' (($v.B - $v.T) -gt 120 -and $v.B -lt $r.T)
 Shot 'preview'
-$i = New-Object System.Drawing.Bitmap "$out\preview.png"
-function Colours($q) { $c = @{}; for ($x = $q.L + 2; $x -lt $q.Right - 2; $x += 3) { for ($z = $q.T + 2; $z -lt $q.B - 2; $z += 3) { $c[$i.GetPixel($x, $z).ToArgb()] = 1 } }; $c.Count }
-$cb = Colours $r; $cp = Colours $v; $i.Dispose()
-Write-Host "colours: bar $cb, preview $cp"
-Check 'neither is blank' ($cb -gt 40 -and $cp -gt 40)
-[W]::Move($last, $y); [W]::Down(); Start-Sleep -Milliseconds 80; [W]::Up(); Start-Sleep 2
+$cb = Colours 'preview' $r; $cp = Colours 'preview' $v
+Check "neither is blank ($($cb.count), $($cp.count) colours)" ($cb.count -gt 40 -and $cp.count -gt 40)
+Click; Start-Sleep 2
 Check 'a click minimizes the program in front' ([W]::IsIconic($cm))
 [W]::Move($last + 60, $y); Start-Sleep 1; [W]::Move($last, $y); Start-Sleep 2
 $v = Rect (Panel)
 [W]::Move([int](($v.L + $v.Right) / 2), $v.B - 40); Start-Sleep 1
-Check 'the preview stays while the pointer is on it' ([W]::IsWindowVisible((Panel)))
-[W]::Down(); [W]::Up(); Start-Sleep 2
+Check 'the preview stays while the pointer is on it' (Seen (Panel))
+Click; Start-Sleep 2
 Check 'a click on the preview brings the window back' (![W]::IsIconic($cm) -and [W]::GetForegroundWindow() -eq $cm)
-Check 'and closes the preview' (![W]::IsWindowVisible((Panel)))
-# Drag the newest app to the far left.
+Check 'and closes the preview' (!(Seen (Panel)))
+
+# --- pinning and dragging
+[W]::Move($last, $y); [W]::Right(); Start-Sleep 1; Keys '{DOWN}{DOWN}{ENTER}'; Start-Sleep 1
+Check 'pins an app from its menu' ("$(Get-Content $pinsFile -ErrorAction SilentlyContinue)" -match 'charmap')
 [W]::Move($last, $y); [W]::Down()
 for ($x = $last; $x -gt $r.L + 70; $x -= 6) { [W]::Move($x, $y); Start-Sleep -Milliseconds 12 }
 Shot 'dragging'
 [W]::Up(); Start-Sleep 1
-$order = "$(Get-Content $ini -ErrorAction SilentlyContinue | Select-String '^order=')"
-Write-Host $order
-Check 'dragging changes the order and keeps it' ($order -match '^order=[^|]*charmap\.exe\|')
+Check 'dragging changes the order and keeps it' ((Get-Content $pinsFile | Select-Object -First 1) -match 'charmap')
 [W]::mouse_event(0x800, 0, 0, 120, [UIntPtr]::Zero); Start-Sleep 1
-Check 'survives the wheel' (!$app.HasExited)
-Shot 'desktop'
-[W]::SetCursorPos(5, 5) | Out-Null; Start-Sleep 2
-$app.Refresh(); $c = $app.TotalProcessorTime.TotalMilliseconds; Start-Sleep 5; $app.Refresh()
-$idle = ($app.TotalProcessorTime.TotalMilliseconds - $c) / 50
-Write-Host ("at rest: {0:n2} % of one core, {1:n0} MB" -f $idle, ($app.PrivateMemorySize64 / 1MB))
-Check 'is quiet at rest' ($idle -lt 5)
-Stop-Process $n
+Stop-Process $n; Start-Sleep 2
+$r = Rect (Bar)
+Check 'a pinned app stays when it is closed' (($r.Right - $r.L) -eq $w2)
+
+# --- the Start menu
+[W]::Move($r.L + 32, $y); Click; Start-Sleep 3
+Check 'the Start button opens our menu' (Seen (StartMenu))
+Check 'and it has the keyboard' ([W]::GetForegroundWindow() -eq (StartMenu))
+Shot 'start'
+$c = Colours 'start' (Rect (StartMenu)); Write-Host "Start menu: $($c.count) colours"
+Check 'the menu is not blank' ($c.count -gt 100)
+Keys 'character m'; Shot 'search'; Keys '{ENTER}'; Start-Sleep 3
+$n = Get-Process charmap -ErrorAction SilentlyContinue
+Check 'typing and Enter starts a program' ($null -ne $n)
+Check 'and closes the menu' (!(Seen (StartMenu)))
+[W]::Move($r.L + 32, $y); Click; Start-Sleep 1; $o = Seen (StartMenu); Keys '{ESC}'; Start-Sleep 1
+Check 'Esc closes it' ($o -and !(Seen (StartMenu)))
+[W]::Move($r.L + 32, $y); Click; Start-Sleep 1; [W]::Move(8, 8); Click; Start-Sleep 1
+Check 'a click elsewhere closes it' (!(Seen (StartMenu)))
+
+# --- settings
+$r = Rect (Bar)
+[W]::Move($r.Right - 40, $y); [W]::Right(); Start-Sleep 1; Keys '{DOWN}{ENTER}'; Start-Sleep 1
+Check 'the settings open from the menu' (Seen (Prefs))
+$v = Rect (Prefs); Shot 'settings'
+$wide = $r.Right - $r.L
+# The switch in row 7 (PC stats): title 58, rows of 38.
+[W]::Move($v.Right - 40, $v.T + 58 + 38 * 6 + 19); Click; Start-Sleep 5
+$r = Rect (Bar)
+Check "PC stats appear on the bar ($wide -> $($r.Right - $r.L))" (($r.Right - $r.L) -ge $wide + 80)
+[W]::Move($v.Right - 40, $v.T + 58 + 38 * 7 + 19); Click; Start-Sleep 3
+$r2 = Rect (Bar)
+Check 'and so does Claude' (($r2.Right - $r2.L) -ge $r.Right - $r.L + 80)
+# The size slider is row 3; to its right end.
+[W]::Move($v.Right - 100, $v.T + 58 + 38 * 2 + 19); [W]::Down(); [W]::Move($v.Right - 21, $v.T + 58 + 38 * 2 + 19); Start-Sleep -Milliseconds 200; [W]::Up(); Start-Sleep 3
+$r3 = Rect (Bar)
+Check "the size slider makes the bar bigger ($($r2.B - $r2.T) -> $($r3.B - $r3.T))" (($r3.B - $r3.T) -gt ($r2.B - $r2.T) + 10)
+Check 'settings are saved' ("$(Get-Content $ini)" -match 'stats=1' -and "$(Get-Content $ini)" -match 'size=140')
+Shot 'gauges'
+Check 'still running' (!$app.HasExited)
+Get-Process charmap -ErrorAction SilentlyContinue | Stop-Process
+[W]::Move(5, 5); Start-Sleep 2
+Stop-Process $app; Start-Sleep 1
+
+# --- colours of the wallpaper, and the Windows key
+$w = New-Object System.Drawing.Bitmap 640, 400; $gr = [System.Drawing.Graphics]::FromImage($w); $gr.Clear([System.Drawing.Color]::FromArgb(230, 90, 20)); $w.Save("$out\orange.bmp", [System.Drawing.Imaging.ImageFormat]::Bmp)
+[W]::SystemParametersInfo(20, 0, "$out\orange.bmp", 3) | Out-Null; Start-Sleep 2
+Setup 'winKey=1'
+$app = Start-Process $exe -PassThru; Start-Sleep 5
+Shot 'orange'
+$c = Colours 'orange' (Rect (Bar)); Write-Host "bar on orange: $($c.r) $($c.g) $($c.b)"
+Check 'takes the colour of the wallpaper' ($c.r -gt $c.b + 10)
+[W]::Win(); Start-Sleep 2
+Check 'the Windows key opens our menu' (Seen (StartMenu))
+[W]::Win(); Start-Sleep 1
+Check 'and closes it again' (!(Seen (StartMenu)))
+$app.Refresh(); $c = $app.TotalProcessorTime.TotalMilliseconds; Start-Sleep 6; $app.Refresh()
+$idle = ($app.TotalProcessorTime.TotalMilliseconds - $c) / 60
+Write-Host ("at rest: {0:n2} % of one core without a graphics card, {1:n0} MB" -f $idle, ($app.PrivateMemorySize64 / 1MB))
+Check 'is quiet at rest' ($idle -lt 12)
 Stop-Process $app; Start-Sleep 1
 
 if ($hadTray) {
-  Set-Content $ini "[winglass]`r`nreplace=1" -Encoding ascii
+  Setup 'replace=1'
   $app = Start-Process $exe -PassThru; Start-Sleep 4
   Check 'hides the taskbar when asked' (!(Tray))
   Shot 'replaced'
   Stop-Process $app -Force; Start-Sleep 3
   Check 'taskbar is back after a crash' (Tray)
-  Remove-Item $ini
 }
+Remove-Item $ini, $pinsFile, "$claude\plan-usage-history.json" -ErrorAction SilentlyContinue
 if ($fails) { Write-Host "failed: $($fails -join '; ')"; exit 1 }

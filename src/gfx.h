@@ -26,5 +26,5 @@ struct Gfx {
     void begin(Surface& s, float scale);
     HRESULT end(Surface& s, bool wait); // wait: for the next refresh of the screen
 };
-// 0 frosted, 1 clear, 2 the material of Windows 11
-void glass(HWND hwnd, int style);
+// 0 frosted, 1 clear, 2 the material of Windows 11. `strength` is how much of the colour covers the blur.
+void glass(HWND hwnd, int style, Rgb colour, float strength);

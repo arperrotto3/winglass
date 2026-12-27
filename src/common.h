@@ -29,10 +29,8 @@ template <class T> struct Com {
     void** pv() { return reinterpret_cast<void**>(put()); }
 };
 
-struct Settings {
-    bool replace = false; // hide the Windows taskbar
-    int glass = 0;        // 0 frosted, 1 clear, 2 Windows 11 material
-};
-std::wstring settingsFile();
+struct Rgb { float r, g, b; };
+std::wstring dataFile(const wchar_t* name); // in %LOCALAPPDATA%\WinGlass
 int readInt(const wchar_t* key, int fallback);
 void writeInt(const wchar_t* key, int value);
+std::wstring lower(std::wstring s);

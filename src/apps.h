@@ -4,8 +4,10 @@
 #include <d2d1.h>
 #include <wincodec.h>
 
+struct Pin { std::wstring key, id, name, launch; };
 struct App {
-    std::wstring key;    // program path, or the id of a Store app
+    std::wstring key;    // program path, or the id of a packaged app
+    std::wstring id;     // what the app calls itself towards Windows, if it does
     std::wstring name;
     std::wstring launch; // what to hand to the shell to start it
     bool pinned = false;
@@ -22,9 +24,21 @@ struct App {
     float x = 0;               // centre, set by the layout
 };
 
-std::vector<App> pinnedApps(IWICImagingFactory* wic, int iconPx);
-// Brings the list up to date. True if anything changed.
-bool refreshApps(std::vector<App>& apps, HWND self, IWICImagingFactory* wic, int iconPx);
+// Our own list. The first time it is taken from the Windows taskbar.
+extern std::vector<Pin> pins;
+void loadPins();
+void savePins();
+bool isPinned(const std::wstring& key, const std::wstring& id);
+
+Com<IWICBitmap> iconOf(IWICImagingFactory* wic, const std::wstring& what, int px);
+void forgetIcons();
+Com<IWICBitmap> loadIcon(IWICImagingFactory* wic, const std::wstring& what, int px); // without remembering it; for other threads
+
+// One look at the desktop, highest window first; shared by all bars.
+struct Open { HWND window; std::wstring key, id, launch, name; };
+std::vector<Open> openWindows();
+// Brings the list of a bar up to date. True if anything changed.
+bool refreshApps(std::vector<App>& apps, const std::vector<Open>& open, IWICImagingFactory* wic, int iconPx);
 void showApp(App& a, HWND front);
-void startApp(const App& a);
+void start(const std::wstring& launch);
 void closeApp(const App& a);

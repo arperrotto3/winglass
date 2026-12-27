@@ -32,6 +32,7 @@ void Preview::show(const App& app, float centre, const RECT& mon, int below, flo
     if (tiles.empty()) {
         Com<IDWriteTextLayout> l;
         DWRITE_TEXT_METRICS m{};
+        m.width = 60;
         if (SUCCEEDED(p.write->CreateTextLayout(name.c_str(), (UINT32)name.size(), p.label.p, 600, 30, l.put()))) l->GetMetrics(&m);
         w.to = m.width + 26;
         h.to = 32;
