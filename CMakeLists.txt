@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_executable(winglass WIN32 src/main.cpp src/apps.cpp src/bar.cpp src/gfx.cpp src/keys.cpp src/paint.cpp src/panel.cpp
-  src/preview.cpp src/sense.cpp src/settings.cpp src/start.cpp src/taskbar.cpp src/volume.cpp src/wallpaper.cpp res/app.rc)
+  src/preview.cpp src/sense.cpp src/settings.cpp src/start.cpp src/taskbar.cpp src/tray.cpp src/traypanel.cpp src/volume.cpp src/wallpaper.cpp res/app.rc)
 target_compile_definitions(winglass PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(winglass PRIVATE d2d1 d3d11 dcomp dwmapi dwrite dxgi ole32 pdh powrprof propsys shell32 shlwapi user32 uuid windowscodecs)
 if(MSVC)

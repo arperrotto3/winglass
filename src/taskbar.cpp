@@ -1,13 +1,14 @@
 #include "taskbar.h"
+#include "tray.h"
 
 static void each(void (*f)(HWND)) {
-    if (HWND t = FindWindowW(L"Shell_TrayWnd", nullptr)) f(t);
+    if (HWND t = windowsTray()) f(t);
     for (HWND t = nullptr; (t = FindWindowExW(nullptr, t, L"Shell_SecondaryTrayWnd", nullptr));) f(t);
 }
 static APPBARDATA bar() {
     APPBARDATA d{};
     d.cbSize = sizeof d;
-    d.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+    d.hWnd = windowsTray();
     return d;
 }
 void hideTaskbar() {

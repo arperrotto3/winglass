@@ -4,17 +4,21 @@
 #include "sense.h"
 #include <dwrite.h>
 
-const float BAR_H = 56, PAD = 8, CELL = 48, ICON = 30, CLOCK_W = 86, GAUGE = 42;
+const float BAR_H = 56, PAD = 8, CELL = 48, ICON = 30, CLOCK_W = 86, GAUGE = 42, TRAYW = 30;
 
 struct Gauge {
     std::wstring label, text;
     bool ai = false;
     Spring level{0, 300, 34};
 };
+struct Kept { std::wstring key; unsigned serial = 0; Com<IWICBitmap> icon; Com<ID2D1Bitmap> bitmap; }; // a tray icon on the bar
 struct Scene {
     std::vector<App> apps;
     std::vector<Gauge> gauges; // those of the PC first, then Claude
+    std::vector<Kept> tray;
+    bool chevron = false, appsButton = true;
     Spring start{1, 420, 26}, startPress{0, 700, 34};
+    Spring grid{1, 420, 26}, gridPress{0, 700, 34};
     Spring quick{1, 420, 26}, quickPress{0, 700, 34};
     Spring width{0, 300, 30};
     Spring tileX{0, 520, 40}, tileW{42, 520, 40}, tileA{0, 300, 30}; // the soft light behind what is pointed at
@@ -27,8 +31,13 @@ struct Scene {
     HWND front = nullptr;
     std::wstring drag; // the app being dragged along the bar
 
-    enum { NONE = -1000, START = -1, QUICK = -2, CLOCK = -3, STATS = -4, CLAUDE = -5 };
+    enum { NONE = -1000, START = -1, QUICK = -2, CLOCK = -3, STATS = -4, CLAUDE = -5, APPS = -6, CHEVRON = -7, TRAY = -100 }; // TRAY - n is the nth tray icon
     float startX() const { return PAD + CELL / 2; }
+    float gridX() const { return PAD + CELL * 1.5f; }
+    float appsL() const { return PAD + CELL * (appsButton ? 2 : 1) + 8; }
+    float trayW() const { return (tray.size() + chevron) * TRAYW + (chevron || !tray.empty() ? 6 : 0); }
+    float trayL() const { return gaugesL() - trayW(); }
+    float trayX(int i) const { return trayL() + (i + chevron + .5f) * TRAYW; } // -1 is the chevron
     float quickX() const { return width.x - PAD - CLOCK_W - CELL / 2; }
     float clockX() const { return width.x - PAD - CLOCK_W / 2; }
     float gaugesL() const { return width.x - PAD - CLOCK_W - CELL - gauges.size() * GAUGE - (gauges.empty() ? 0 : 4); }

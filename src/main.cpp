@@ -41,6 +41,8 @@ template <class S, class B, class F> static void eachSetting(S& s, B flag, F num
     flag(L"wallpaper", s.wallpaper);
     flag(L"stats", s.stats);
     flag(L"claude", s.claude);
+    flag(L"appsButton", s.appsButton);
+    flag(L"tray", s.tray);
     flag(L"ownStart", s.ownStart);
     flag(L"winKey", s.winKey);
     number(L"size", s.size, .8f, 1.4f);
@@ -94,7 +96,8 @@ void Shared::style() {
     for (auto& b : bars) glass(b->hwnd, set.glass, t, set.tint);
     // Panels carry text and need more cover.
     float more = std::min(1.f, set.tint + .25f);
-    for (HWND h : {preview.hwnd, start.hwnd, settings.hwnd}) glass(h, set.glass, t, more);
+    glass(preview.hwnd, set.glass, t, more);
+    for (Panel* p : panels()) glass(p->hwnd, set.glass, t, more);
     dirty = true;
 }
 void Shared::readings() {
@@ -107,10 +110,52 @@ void Shared::readings() {
         if (was != is) b->dirty = true;
     }
 }
+void Shared::closePanels(const Panel* but) {
+    for (Panel* p : panels()) if (p != but && p->want) p->close();
+}
+void Shared::trays() {
+    icons = set.tray ? trayIcons() : std::vector<TrayIcon>{};
+    for (auto& b : bars) {
+        std::vector<Kept> now;
+        for (auto& key : kept)
+            for (auto& i : icons) {
+                if (i.key != key) continue;
+                Kept k;
+                for (auto& o : b->scene.tray) if (o.key == key && o.serial == i.serial) k = o;
+                k.key = key;
+                k.serial = i.serial;
+                k.icon = i.icon;
+                now.push_back(k);
+                break;
+            }
+        b->scene.tray.swap(now);
+        b->scene.chevron = !icons.empty();
+        b->dirty = true;
+    }
+    if (tray.want) tray.update();
+    // For the tests: what is there, one line each.
+    if (GetEnvironmentVariableW(L"WINGLASS_TEST", nullptr, 0)) {
+        if (FILE* f = _wfopen(dataFile(L"trays.txt").c_str(), L"w")) {
+            for (auto& i : icons) fwprintf(f, L"%ls|%ls\n", i.key.c_str(), i.tip.c_str());
+            fclose(f);
+        }
+    }
+}
+void Shared::keepTray(const std::wstring& key) {
+    auto it = std::find(kept.begin(), kept.end(), key);
+    if (it != kept.end()) kept.erase(it);
+    else kept.push_back(key);
+    std::wstring all;
+    for (auto& k : kept) all += k + L"|";
+    WritePrivateProfileStringW(L"winglass", L"kept", all.c_str(), dataFile(L"winglass.ini").c_str());
+    trays();
+}
 void Shared::apply() {
     Spring::bounce = set.bounce;
     sensePc(set.stats);
     listenForWin(set.winKey && set.ownStart);
+    listenForTray(set.tray, host, WM_TRAY);
+    trays();
     readings();
     style();
 }
@@ -158,7 +203,9 @@ void Shared::scroll(int steps) {
 }
 HRESULT Shared::graphics() {
     for (auto& b : bars) b->surface.drop();
-    for (Surface* s : {&preview.surface, &start.surface, &settings.surface}) s->drop();
+    preview.surface.drop();
+    for (Panel* p : panels()) p->surface.drop();
+    for (auto& b : tray.bitmaps) b.reset();
     preview.bitmap.reset();
     for (auto& i : start.all) i->bitmap.reset();
     return gfx.init();
@@ -168,7 +215,7 @@ void Shared::screens() {
     preview.hide();
     preview.a.jump(0);
     preview.step(0);
-    start.close();
+    closePanels();
     over = nullptr;
     bars.clear();
     forgetIcons();
@@ -192,6 +239,7 @@ void Shared::screens() {
     if (widest) gfx.make(preview.surface, preview.hwnd, widest, (int)(180 * scale));
     refresh();
     readings();
+    trays();
     if (set.replace) for (auto& b : bars) b->dock(true);
     style();
     for (auto& b : bars) {
@@ -200,13 +248,17 @@ void Shared::screens() {
         SendMessageW(b->hwnd, WM_NCACTIVATE, TRUE, 0);
         if (!b->away) ShowWindow(b->hwnd, SW_SHOWNA);
     }
-    if (settings.want && !bars.empty()) settings.close();
 }
 
 static UINT taskbarCreated;
 static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == taskbarCreated && m) {
-        // Explorer has started again and knows nothing of us.
+        // Our own call for tray icons sounds the same. Only a new Explorer knows nothing of us.
+        static HWND was;
+        HWND now = windowsTray();
+        bool same = now == was || !was;
+        was = now;
+        if (same) return 0;
         for (auto& b : app.bars) b->docked = false;
         if (app.set.replace) {
             hideTaskbar();
@@ -218,9 +270,10 @@ static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_REFRESH: SetTimer(h, SETTLE, 40, nullptr); return 0;
     case WM_READING: app.readings(); return 0;
     case WM_FOUND:
-        if (w) app.start.take();
-        app.start.dirty = true;
+        if (w) app.start.take(), app.apps.take();
+        app.start.dirty = app.apps.dirty = true;
         return 0;
+    case WM_TRAY: app.trays(); return 0;
     case WM_WINKEY:
         if (!app.bars.empty()) {
             // On the screen the pointer is on.
@@ -259,6 +312,7 @@ static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_DESTROY:
+        listenForTray(false, nullptr, 0);
         app.bars.clear();
         restoreTaskbar();
         PostQuitMessage(0);
@@ -393,11 +447,19 @@ static int run() {
     if (SUCCEEDED(hr)) hr = app.gfx.init();
     app.host = window(hostProc, L"WinGlassHost", L"WinGlass host", 0);
     app.preview.hwnd = window(previewProc, L"WinGlassPreview", L"WinGlass preview", WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP);
-    if (!app.host || !app.preview.hwnd || !app.start.create(L"WinGlass Start") || !app.settings.create(L"WinGlass settings")) hr = E_FAIL;
+    if (!app.host || !app.preview.hwnd || !app.start.create(L"WinGlass Start") || !app.apps.create(L"WinGlass Apps") || !app.tray.create(L"WinGlass tray icons") || !app.settings.create(L"WinGlass settings")) hr = E_FAIL;
     if (SUCCEEDED(hr)) {
         wallpaperChanged();
         app.palette = wallpaperColours(app.wic.p);
         if (app.set.replace) app.setReplace(true);
+        std::vector<wchar_t> k(8192);
+        GetPrivateProfileStringW(L"winglass", L"kept", L"", k.data(), (DWORD)k.size(), dataFile(L"winglass.ini").c_str());
+        for (std::wstring s = k.data(); !s.empty();) {
+            size_t at = s.find(L'|');
+            if (at == std::wstring::npos) break;
+            app.kept.push_back(s.substr(0, at));
+            s = s.substr(at + 1);
+        }
         app.screens();
         if (app.bars.empty()) hr = E_FAIL;
     }
@@ -410,7 +472,8 @@ static int run() {
     }
     app.apply();
     app.paint.r.jump(app.paint.r.to), app.paint.g.jump(app.paint.g.to), app.paint.b.jump(app.paint.b.to);
-    for (HWND h : {app.preview.hwnd, app.start.hwnd, app.settings.hwnd}) SendMessageW(h, WM_NCACTIVATE, TRUE, 0);
+    SendMessageW(app.preview.hwnd, WM_NCACTIVATE, TRUE, 0);
+    for (Panel* p : app.panels()) SendMessageW(p->hwnd, WM_NCACTIVATE, TRUE, 0);
     SetTimer(app.host, TICK, 1000, nullptr);
     startSensing(app.host, WM_READING);
     app.start.scan();
@@ -435,7 +498,8 @@ static int run() {
             DispatchMessageW(&m);
         }
         if (app.rebuild) app.screens();
-        bool work = moving || app.dirty || app.start.dirty || app.settings.dirty;
+        bool work = moving || app.dirty;
+        for (Panel* p : app.panels()) work |= p->dirty;
         for (auto& b : app.bars) work |= b->dirty && !b->away;
         if (!work) {
             WaitMessage(); // nothing moves, nothing runs
@@ -453,8 +517,7 @@ static int run() {
         }
         app.preview.step(dt);
         moving |= !app.preview.still();
-        moving |= app.start.step(dt);
-        moving |= app.settings.step(dt);
+        for (Panel* p : app.panels()) moving |= p->step(dt);
         std::vector<Bar*> draw;
         for (auto& b : app.bars) {
             if (b->away) continue;
@@ -463,7 +526,7 @@ static int run() {
             if (more || all || b->dirty) draw.push_back(b.get());
         }
         app.preview.draw(app.gfx, app.paint);
-        for (Panel* p : {(Panel*)&app.start, (Panel*)&app.settings}) if (p->dirty || all) p->draw();
+        for (Panel* p : app.panels()) if (p->dirty || all) p->draw();
         // One window waits for the screen, whatever its refresh rate. Waiting for several would add up.
         if (draw.empty() && moving && !app.bars.empty() && !app.bars[0]->away) draw.push_back(app.bars[0].get());
         for (size_t i = 0; i < draw.size(); i++) draw[i]->draw(i + 1 == draw.size());

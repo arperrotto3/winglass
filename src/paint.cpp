@@ -39,6 +39,8 @@ void Scene::read(const Readings& r, bool stats, bool claude) {
 int Scene::hit(float x) const {
     if (x < 0 || x > width.x) return NONE;
     if (x < PAD + CELL) return START;
+    if (appsButton && x < PAD + CELL * 2) return APPS;
+    for (int i = chevron ? -1 : 0; i < (int)tray.size(); i++) if (std::fabs(x - trayX(i)) <= TRAYW / 2) return i < 0 ? CHEVRON : TRAY - i;
     if (x > width.x - PAD - CLOCK_W) return CLOCK;
     if (x > width.x - PAD - CLOCK_W - CELL) return QUICK;
     for (bool ai : {false, true}) {
@@ -50,7 +52,7 @@ int Scene::hit(float x) const {
     return NONE;
 }
 void Scene::aim() {
-    float w = PAD * 2 + CELL * 2 + CLOCK_W + 16 + gauges.size() * GAUGE + (gauges.empty() ? 0 : 4);
+    float w = PAD * 2 + CELL * (appsButton ? 3 : 2) + CLOCK_W + 16 + trayW() + gauges.size() * GAUGE + (gauges.empty() ? 0 : 4);
     for (auto& a : apps) w += CELL * a.size.to;
     width.to = w;
     int on = inside && drag.empty() ? hit(mouseX) : NONE;
@@ -68,12 +70,16 @@ void Scene::aim() {
     }
     start.to = near_(startX());
     startPress.to = pressed == START;
+    grid.to = near_(gridX());
+    gridPress.to = pressed == APPS;
     quick.to = near_(quickX());
     quickPress.to = pressed == QUICK;
     float gx, gw;
     float wide = on == CLOCK ? CLOCK_W - 4 : CELL - 6;
     float x = on == START ? startX() : on == QUICK ? quickX() : on == CLOCK ? clockX() : on >= 0 ? apps[on].x : -1;
     if ((on == STATS || on == CLAUDE) && group(on == CLAUDE, gx, gw)) x = gx, wide = gw - 2;
+    if (on == APPS) x = gridX();
+    if (on == CHEVRON || on <= TRAY) x = trayX(on == CHEVRON ? -1 : TRAY - on), wide = TRAYW - 2;
     if (x >= 0) {
         // The light appears in place, and slides only from one neighbour to the next.
         if (tileA.x < 0.02f && tileA.to == 0) tileX.jump(x), tileW.jump(wide);
@@ -85,9 +91,9 @@ void Scene::aim() {
 }
 void Scene::step(float dt) {
     aim();
-    for (Spring* s : {&start, &startPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA}) s->step(dt);
+    for (Spring* s : {&start, &startPress, &grid, &gridPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA}) s->step(dt);
     for (auto& g : gauges) g.level.step(dt);
-    float x = PAD + CELL + 8;
+    float x = appsL();
     for (auto& a : apps) {
         for (Spring* s : {&a.size, &a.zoom, &a.press, &a.hop, &a.mark, &a.slide}) s->step(dt);
         float w = CELL * std::max(0.f, a.size.x);
@@ -107,18 +113,18 @@ void Scene::step(float dt) {
             }
             break;
         }
-        x = PAD + CELL + 8;
+        x = appsL();
         for (auto& a : apps) {
             float w = CELL * std::max(0.f, a.size.x);
             a.x = x + w / 2;
             x += w;
-            if (a.key == drag) a.slide.jump(std::clamp(mouseX, PAD + CELL + 8, std::max(PAD + CELL + 8, gaugesL() - 8)) - a.x), a.slide.to = 0;
+            if (a.key == drag) a.slide.jump(std::clamp(mouseX, appsL(), std::max(appsL(), trayL() - 8)) - a.x), a.slide.to = 0;
         }
     }
     apps.erase(std::remove_if(apps.begin(), apps.end(), [](const App& a) { return a.gone && a.size.x < 0.01f; }), apps.end());
 }
 bool Scene::still() const {
-    for (const Spring* s : {&start, &startPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA})
+    for (const Spring* s : {&start, &startPress, &grid, &gridPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA})
         if (!s->rest()) return false;
     for (auto& g : gauges) if (!g.level.rest()) return false;
     return std::all_of(apps.begin(), apps.end(), [](const App& a) { return a.size.rest() && a.zoom.rest() && a.press.rest() && a.hop.rest() && a.mark.rest() && a.slide.rest(); });
@@ -203,6 +209,13 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
     for (int i = 0; i < 4; i++)
         rt->FillRoundedRectangle(box(i % 2 ? 5.6f : -5.6f, i / 2 ? 5.6f : -5.6f, 9, 9, 3), white(i == 0 ? 1.f : .86f));
 
+    if (s.appsButton) {
+        // A magnifier with a few apps in it.
+        place(s.gridX(), s.grid.x, s.gridPress.x, 0);
+        rt->DrawEllipse(Ellipse(Point2F(-2, -2), 9.2f, 9.2f), white(.95f), 2.2f);
+        rt->DrawLine(Point2F(5, 5), Point2F(10.5f, 10.5f), white(.95f), 3);
+        for (int i = 0; i < 4; i++) rt->FillRoundedRectangle(box(-2 + (i % 2 ? 2.7f : -2.7f), -2 + (i / 2 ? 2.7f : -2.7f), 3.8f, 3.8f, 1.2f), white(i == 0 ? 1.f : .75f));
+    }
     place(s.quickX(), s.quick.x, s.quickPress.x, 0);
     for (int i = 0; i < 2; i++) {
         float y = i ? 5.f : -5.f, knob = i ? 4.f : -4.f;
@@ -245,6 +258,17 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
     }
     rt->SetTransform(base);
 
+    if (s.chevron) {
+        float x = s.trayX(-1), up = s.pressed == Scene::CHEVRON ? 1.f : 0.f;
+        rt->DrawLine(Point2F(x - 5, mid + 2 - up), Point2F(x, mid - 3 - up), white(.85f), 1.8f);
+        rt->DrawLine(Point2F(x, mid - 3 - up), Point2F(x + 5, mid + 2 - up), white(.85f), 1.8f);
+    }
+    for (int i = 0; i < (int)s.tray.size(); i++) {
+        auto& t = s.tray[i];
+        if (!t.bitmap && t.icon) rt->CreateBitmapFromWicBitmap(t.icon.p, nullptr, t.bitmap.put());
+        float x = s.trayX(i), r_ = s.pressed == Scene::TRAY - i ? 7.5f : 9;
+        if (t.bitmap) rt->DrawBitmap(t.bitmap.p, RectF(x - r_, mid - r_, x + r_, mid + r_), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
     for (size_t i = 0; i < s.gauges.size(); i++) {
         auto& u = s.gauges[i];
         float x = s.gaugesL() + i * GAUGE + GAUGE / 2, v = std::clamp(u.level.x, 0.f, 1.f), full = GAUGE - 14;

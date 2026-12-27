@@ -22,6 +22,8 @@ std::vector<Row> rows() {
         {L"Colors from wallpaper", nullptr, 0, 1, &s.wallpaper},
         {L"PC stats", nullptr, 0, 1, &s.stats},
         {L"Claude usage", nullptr, 0, 1, &s.claude},
+        {L"Apps button", nullptr, 0, 1, &s.appsButton},
+        {L"Tray icons", nullptr, 0, 1, &s.tray},
         {L"Bar on every screen", nullptr, 0, 1, &s.allScreens},
         {L"WinGlass Start menu", nullptr, 0, 1, &s.ownStart},
         {L"Windows key opens it", nullptr, 0, 1, &s.winKey},
@@ -29,12 +31,12 @@ std::vector<Row> rows() {
         {L"Start with Windows", nullptr, 0, 1, nullptr, 2},
     };
 }
-const float RH = 38, TOP = 58, SIDE = 20, TRACK = 150;
+const float RH = 36, TOP = 58, SIDE = 20, TRACK = 150;
 }
 
 void SettingsPanel::toggle(Bar& from, float centre) {
     if (want) return close();
-    app.start.close();
+    app.closePanels(this);
     W = 400;
     H = TOP + RH * rows().size() + 14;
     knobs.clear();

@@ -21,6 +21,9 @@ public static class W {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string c, uint d);
   public static void Win() { keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x5B, 0, 2, UIntPtr.Zero); }
   public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+  [StructLayout(LayoutKind.Sequential)] public struct A { public int size; public IntPtr h; public uint cb, edge; public R rc; public IntPtr l; }
+  [DllImport("shell32.dll")] public static extern IntPtr SHAppBarMessage(uint m, ref A d);
+  public static string Ask() { A a = new A(); a.size = Marshal.SizeOf(a); IntPtr r = SHAppBarMessage(5, ref a); return r + " " + a.edge + " " + a.rc.L + "," + a.rc.T + "," + a.rc.Right + "," + a.rc.B + " state " + SHAppBarMessage(4, ref a); }
   public struct R { public int L, T, Right, B; }
 }
 '@
@@ -69,7 +72,7 @@ Check 'reads the processor and memory' ($probe -match 'cpu=\d+ ram=[1-9]')
 
 $hadTray = Tray
 Write-Host "Windows taskbar present: $hadTray"
-Setup 'stats=0', 'claude=0'
+Setup 'stats=0', 'claude=0', 'tray=0'
 $app = Start-Process $exe -PassThru
 Start-Sleep 3
 Check 'keeps running' (!$app.HasExited)
@@ -130,21 +133,34 @@ Check 'Esc closes it' ($o -and !(Seen (StartMenu)))
 [W]::Move($r.L + 32, $y); Click; Start-Sleep 1; [W]::Move(8, 8); Click; Start-Sleep 1
 Check 'a click elsewhere closes it' (!(Seen (StartMenu)))
 
+# --- the panel with all apps
+[W]::Move($r.L + 80, $y); Click; Start-Sleep 2
+$apps = [W]::FindWindow('WinGlassPanel', 'WinGlass Apps')
+Check 'the Apps button opens the large panel' (Seen $apps)
+$v = Rect $apps; $sw = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
+Check 'in the middle of the screen' ([Math]::Abs(($v.L + $v.Right) / 2 - $sw / 2) -lt 3 -and ($v.Right - $v.L) -gt 700)
+Shot 'apps'
+$c = Colours 'apps' $v; Write-Host "Apps panel: $($c.count) colours, $($v.Right - $v.L) x $($v.B - $v.T)"
+Keys '{TAB}{TAB}{TAB}{TAB}{TAB}{TAB}'; Shot 'apps-utilities'
+Get-Process charmap -ErrorAction SilentlyContinue | Stop-Process
+Keys 'charac'; Keys '{ENTER}'; Start-Sleep 3
+Check 'search and Enter start a program from there' ($null -ne (Get-Process charmap -ErrorAction SilentlyContinue) -and !(Seen $apps))
+
 # --- settings
 $r = Rect (Bar)
 [W]::Move($r.Right - 40, $y); [W]::Right(); Start-Sleep 1; Keys '{DOWN}{ENTER}'; Start-Sleep 1
 Check 'the settings open from the menu' (Seen (Prefs))
 $v = Rect (Prefs); Shot 'settings'
 $wide = $r.Right - $r.L
-# The switch in row 7 (PC stats): title 58, rows of 38.
-[W]::Move($v.Right - 40, $v.T + 58 + 38 * 6 + 19); Click; Start-Sleep 5
+# The switch in row 7 (PC stats): title 58, rows of 36.
+[W]::Move($v.Right - 40, $v.T + 58 + 36 * 6 + 18); Click; Start-Sleep 5
 $r = Rect (Bar)
 Check "PC stats appear on the bar ($wide -> $($r.Right - $r.L))" (($r.Right - $r.L) -ge $wide + 80)
-[W]::Move($v.Right - 40, $v.T + 58 + 38 * 7 + 19); Click; Start-Sleep 3
+[W]::Move($v.Right - 40, $v.T + 58 + 36 * 7 + 18); Click; Start-Sleep 3
 $r2 = Rect (Bar)
 Check 'and so does Claude' (($r2.Right - $r2.L) -ge $r.Right - $r.L + 80)
 # The size slider is row 3; to its right end.
-[W]::Move($v.Right - 100, $v.T + 58 + 38 * 2 + 19); [W]::Down(); [W]::Move($v.Right - 21, $v.T + 58 + 38 * 2 + 19); Start-Sleep -Milliseconds 200; [W]::Up(); Start-Sleep 3
+[W]::Move($v.Right - 100, $v.T + 58 + 36 * 2 + 18); [W]::Down(); [W]::Move($v.Right - 21, $v.T + 58 + 36 * 2 + 18); Start-Sleep -Milliseconds 200; [W]::Up(); Start-Sleep 3
 $r3 = Rect (Bar)
 Check "the size slider makes the bar bigger ($($r2.B - $r2.T) -> $($r3.B - $r3.T))" (($r3.B - $r3.T) -gt ($r2.B - $r2.T) + 10)
 Check 'settings are saved' ("$(Get-Content $ini)" -match 'stats=1' -and "$(Get-Content $ini)" -match 'size=140')
@@ -182,13 +198,54 @@ Write-Host ("at rest: {0:n2} % of one core with PC stats, {1:n2} % without, {2:n
 Check 'is quiet at rest' ($busy -lt 6 -and $idle -lt 2)
 Stop-Process $app; Start-Sleep 1
 
+# --- icons of the notification area. The program with the icon is there before us.
+$log = "$out\icon.txt"; $list = "$env:LOCALAPPDATA\WinGlass\trays.txt"
+$ic = Start-Process pwsh -ArgumentList '-NoProfile', '-STA', '-File', "`"$PSScriptRoot\icon.ps1`"", '-log', "`"$log`"" -PassThru -WindowStyle Hidden
+for ($i = 0; $i -lt 40 -and !(Test-Path $log); $i++) { Start-Sleep -Milliseconds 500 }
+$before = [W]::Ask(); Write-Host "taskbar before: $before"
+Setup 'stats=0', 'claude=0'
+$app = Start-Process $exe -PassThru; Start-Sleep 6
+$all = @(Get-Content $list); Write-Host "tray icons: $($all -join '; ')"
+Check 'finds the icon of a program that was there first' ("$all" -match 'Test icon (one|two)')
+$now = [W]::Ask(); Write-Host "taskbar now:    $now"
+Check 'Windows still answers questions about its taskbar' ($now -eq $before)
+Start-Sleep 9; $all = @(Get-Content $list)
+Check 'follows changes' ("$all" -match 'Test icon two')
+$r = Rect (Bar); $y = [int](($r.T + $r.B) / 2)
+[W]::Move($r.Right - 163, $y); Click; Start-Sleep 1
+$tp = [W]::FindWindow('WinGlassPanel', 'WinGlass tray icons')
+Check 'the arrow opens the pop-up' (Seen $tp)
+$v = Rect $tp; Shot 'tray'
+$at = 0; for ($i = 0; $i -lt $all.Count; $i++) { if ($all[$i] -match 'Test icon') { $at = $i } }
+$ix = $v.L + 12 + ($at % 6) * 46 + 23; $iy = $v.T + 6 + [Math]::Floor($at / 6) * 46 + 23
+[W]::Move($ix, $iy); Click; Start-Sleep 1
+[W]::Right(); Start-Sleep 1
+$got = "$(Get-Content $log)"; Write-Host "icon heard: $got"
+Check 'the program hears the clicks' ($got -match 'Left' -and $got -match 'Right')
+[W]::mouse_event(0x20, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(0x40, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+$r2 = Rect (Bar)
+Check 'middle click keeps it on the bar' (($r2.Right - $r2.L) -ge $r.Right - $r.L + 28)
+if ($hadTray) {
+  Get-Process explorer | Stop-Process -Force
+  for ($i = 0; $i -lt 30 -and !(Tray); $i++) { Start-Sleep 1; if ($i -eq 12 -and !(Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer } }
+  Start-Sleep 4
+  Check "the taskbar survives a crash of Explorer ($i s)" (Tray)
+  Check 'and so do we' (!$app.HasExited -and (Seen (Bar)))
+  Check 'with the icon' ("$(Get-Content $list)" -match 'Test icon two')
+}
+Stop-Process $ic; Start-Sleep 2
+Check 'an icon goes with its program' ("$(Get-Content $list)" -notmatch 'Test icon')
+Stop-Process $app; Start-Sleep 1
+Check 'after us Windows answers as before' ([W]::Ask() -eq $before)
+
 if ($hadTray) {
   Setup 'replace=1'
   $app = Start-Process $exe -PassThru; Start-Sleep 4
   Check 'hides the taskbar when asked' (!(Tray))
   Shot 'replaced'
+  Check 'and keeps it hidden' (!(Tray))
   Stop-Process $app -Force; Start-Sleep 3
   Check 'taskbar is back after a crash' (Tray)
 }
-Remove-Item $ini, $pinsFile, "$claude\plan-usage-history.json" -ErrorAction SilentlyContinue
+Remove-Item $list, $ini, $pinsFile, "$claude\plan-usage-history.json" -ErrorAction SilentlyContinue
 if ($fails) { Write-Host "failed: $($fails -join '; ')"; exit 1 }

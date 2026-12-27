@@ -21,6 +21,7 @@ void Panel::open(Bar& from, float centre) {
     scale = from.scale;
     bottom_ = from.last.top - from.px(8);
     H = std::min(H, (bottom_ - from.area.top) / scale - 8);
+    middle_ = (from.area.top + bottom_) / 2;
     int w = from.px(W), h = from.px(H), room = from.area.right - from.area.left;
     if (surface.w != w || surface.h != h || !surface.target) app.gfx.make(surface, hwnd, w, h);
     left_ = from.area.left + std::clamp(from.px(centre - W / 2), from.px(8), std::max(from.px(8), room - w - from.px(8)));
@@ -44,7 +45,8 @@ bool Panel::step(float dt) {
     bool more = moving(dt) || !a.rest();
     float k = std::clamp(a.x, 0.f, 1.f);
     int h = std::max(1, (int)std::lround(H * scale * (.8f + .2f * k)));
-    RECT r{left_, bottom_ - h, left_ + (int)std::lround(W * scale), bottom_};
+    int b = centred ? middle_ + h / 2 : bottom_;
+    RECT r{left_, b - h, left_ + (int)std::lround(W * scale), b};
     if (!EqualRect(&r, &last) || !IsWindowVisible(hwnd)) {
         last = r;
         SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, h, SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
@@ -60,7 +62,7 @@ void Panel::draw() {
     auto* dc = app.gfx.dc.p;
     app.paint.pane(dc, W, h);
     // What is inside rises with the window.
-    dc->SetTransform(D2D1::Matrix3x2F::Translation(0, (1 - k) * 26) * D2D1::Matrix3x2F::Scale(scale, scale));
+    dc->SetTransform(D2D1::Matrix3x2F::Translation(0, (1 - k) * (centred ? -18 : 26)) * D2D1::Matrix3x2F::Scale(scale, scale));
     Com<ID2D1SolidColorBrush> b;
     if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), b.put()))) paint(dc, b.p, k);
     app.gfx.end(surface, false);
@@ -90,6 +92,7 @@ LRESULT Panel::message(UINT m, WPARAM w, LPARAM l) {
         ReleaseCapture();
         return 0;
     case WM_RBUTTONUP: at(); other(); return 0;
+    case WM_MBUTTONUP: at(); middle(); return 0;
     case WM_MOUSEWHEEL: wheel((float)GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA); dirty = true; return 0;
     case WM_KEYDOWN: key(w); dirty = true; return 0;
     case WM_CHAR: type((wchar_t)w); dirty = true; return 0;

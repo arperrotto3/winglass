@@ -44,6 +44,7 @@ bool Bar::step(float dt) {
         scene.mouseX = p.x / scale;
     }
     scene.magnify = app.set.magnify;
+    scene.appsButton = app.set.appsButton;
     scene.step(dt);
     place();
     return !scene.still();
@@ -121,7 +122,8 @@ static std::wstring ago(long long then) {
     return m < 2 ? L"just now" : m < 120 ? std::to_wstring(m) + L" min ago" : std::to_wstring(m / 60) + L" h ago";
 }
 void Bar::openPreview() {
-    if (!scene.drag.empty() || app.start.want || app.settings.want) return;
+    if (!scene.drag.empty()) return;
+    for (Panel* p : app.panels()) if (p->want) return;
     app.over = this;
     float x, w;
     if (hoverKey == L"?stats" || hoverKey == L"?claude") {
@@ -132,6 +134,18 @@ void Bar::openPreview() {
         t.key = hoverKey;
         t.name = ai ? L"Claude plan used \x00B7 updated " + ago(r.seen) : L"Click for Task Manager";
         app.preview.show(t, centreOf(x), area, last.top, scale, app.paint);
+    } else if (hoverKey.rfind(L"?tray", 0) == 0 || hoverKey == L"?apps") {
+        App t;
+        t.key = hoverKey;
+        t.name = L"Apps";
+        x = scene.gridX();
+        for (size_t i = 0; i < scene.tray.size(); i++)
+            if (hoverKey == L"?tray" + scene.tray[i].key) {
+                x = scene.trayX((int)i);
+                for (auto& n : app.icons) if (n.key == scene.tray[i].key) t.name = n.tip;
+            }
+        for (auto& c : t.name) if (c == L'\n' || c == L'\r') c = L' ';
+        if (!t.name.empty()) app.preview.show(t, centreOf(x), area, last.top, scale, app.paint);
     } else if (App* a = find(hoverKey)) {
         if (a->gone) return;
         app.preview.show(*a, centreOf(a->x), area, last.top, scale, app.paint);
@@ -140,7 +154,8 @@ void Bar::openPreview() {
 }
 void Bar::hovering() {
     int on = scene.drag.empty() && scene.pressed == Scene::NONE ? scene.hit(scene.mouseX) : Scene::NONE;
-    std::wstring key = on >= 0 ? scene.apps[on].key : on == Scene::STATS ? L"?stats" : on == Scene::CLAUDE ? L"?claude" : L"";
+    std::wstring key = on >= 0 ? scene.apps[on].key : on == Scene::STATS ? L"?stats" : on == Scene::CLAUDE ? L"?claude" : on == Scene::APPS ? L"?apps" :
+                       on <= Scene::TRAY && on != Scene::NONE ? L"?tray" + scene.tray[Scene::TRAY - on].key : L"";
     if (key == hoverKey) return;
     hoverKey = key;
     KillTimer(hwnd, HOVER);
@@ -170,10 +185,30 @@ void Bar::drop(bool keep) {
         o->dirty = true;
     }
 }
+bool Bar::trayClick(int what, TrayClick how) {
+    int i = Scene::TRAY - what;
+    if (what == Scene::NONE || i < 0 || i >= (int)scene.tray.size()) return false;
+    static ULONGLONG when;
+    static std::wstring which;
+    auto key = scene.tray[i].key;
+    if (how == TrayClick::Left) {
+        if (which == key && GetTickCount64() - when < GetDoubleClickTime()) how = TrayClick::Double;
+        which = how == TrayClick::Double ? L"" : key;
+        when = GetTickCount64();
+    }
+    for (auto& n : app.icons) if (n.key == key) { clickTray(n, how); break; }
+    return true;
+}
 void Bar::click(int what) {
     if (what == Scene::START) {
         if (app.set.ownStart) app.start.toggle(*this);
         else sendKey(0);
+    } else if (what == Scene::APPS) {
+        app.apps.toggle(*this);
+    } else if (what == Scene::CHEVRON) {
+        app.tray.toggle(*this, centreOf(scene.trayX(-1)));
+    } else if (trayClick(what, TrayClick::Left)) {
+        return;
     } else if (what == Scene::QUICK) {
         sendKey('A');
     } else if (what == Scene::CLOCK) {
@@ -217,7 +252,7 @@ void Bar::menu(int what) {
     if (r == SETTINGS) app.settings.toggle(*this, centreOf(at));
     else if (r == REPLACE) app.setReplace(!app.set.replace), app.set.save();
     else if (r == QUIT) PostMessageW(app.host, WM_CLOSE, 0, 0);
-    else if (r == NEW && a) a->hop.v = 190, start(a->launch);
+    else if (r == NEW && a) a->hop.v = 190, ::start(a->launch);
     else if (r == CLOSE && a) closeApp(*a);
     else if (r == PIN && a) {
         if (a->pinned) pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const Pin& q) { return q.key == a->key || (!q.id.empty() && q.id == a->id); }), pins.end());
@@ -261,8 +296,8 @@ LRESULT Bar::message(UINT m, WPARAM w, LPARAM l) {
         scene.pressed = scene.hit(downX);
         KillTimer(hwnd, HOVER);
         app.preview.hide();
-        app.settings.close();
-        if (scene.pressed != Scene::START) app.start.close();
+        // The button of an open panel closes it when it is let go.
+        app.closePanels(scene.pressed == Scene::START ? (Panel*)&app.start : scene.pressed == Scene::APPS ? (Panel*)&app.apps : scene.pressed == Scene::CHEVRON ? (Panel*)&app.tray : nullptr);
         SetCapture(hwnd);
         app.dirty = true;
         return 0;
@@ -287,13 +322,13 @@ LRESULT Bar::message(UINT m, WPARAM w, LPARAM l) {
     }
     case WM_MBUTTONUP: {
         int on = scene.hit(GET_X_LPARAM(l) / scale);
-        if (on >= 0) scene.apps[on].hop.v = 190, start(scene.apps[on].launch), dirty = true;
+        if (on <= Scene::TRAY && on != Scene::NONE) app.keepTray(scene.tray[Scene::TRAY - on].key);
+        if (on >= 0) scene.apps[on].hop.v = 190, ::start(scene.apps[on].launch), dirty = true;
         return 0;
     }
     case WM_RBUTTONUP:
-        app.start.close();
-        app.settings.close();
-        menu(scene.hit(GET_X_LPARAM(l) / scale));
+        app.closePanels();
+        if (!trayClick(scene.hit(GET_X_LPARAM(l) / scale), TrayClick::Right)) menu(scene.hit(GET_X_LPARAM(l) / scale));
         return 0;
     case WM_TIMER:
         KillTimer(hwnd, w);
