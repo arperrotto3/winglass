@@ -37,6 +37,7 @@ bool Panel::step(float dt) {
         a.jump(0);
         if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
         last = {};
+        dirty = false; // nobody sees it; a flag left standing would keep the loop running
         return false;
     }
     a.step(dt);
