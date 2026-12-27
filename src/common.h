@@ -7,6 +7,7 @@
 #endif
 #include <initguid.h>
 #include <windows.h>
+#include <time.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <knownfolders.h>
