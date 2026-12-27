@@ -166,10 +166,20 @@ Check 'takes the colour of the wallpaper' ($c.r -gt $c.b + 10)
 Check 'the Windows key opens our menu' (Seen (StartMenu))
 [W]::Win(); Start-Sleep 1
 Check 'and closes it again' (!(Seen (StartMenu)))
-Start-Sleep 5; $app.Refresh(); $c = $app.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $app.Refresh()
-$idle = ($app.TotalProcessorTime.TotalMilliseconds - $c) / 100
-Write-Host ("at rest: {0:n2} % of one core without a graphics card, {1:n0} MB" -f $idle, ($app.PrivateMemorySize64 / 1MB))
-Check 'is quiet at rest' ($idle -lt 6)
+function Rest($secs) {
+  $app.Refresh(); $t0 = @{}; foreach ($t in $app.Threads) { $t0[$t.Id] = $t.TotalProcessorTime.TotalMilliseconds }
+  Start-Sleep $secs; $app.Refresh(); $sum = 0; $all = @()
+  foreach ($t in $app.Threads) { $d = $t.TotalProcessorTime.TotalMilliseconds - [double]$t0[$t.Id]; $sum += $d; if ($d -gt 0) { $all += [int]$d } }
+  Write-Host "at rest, ms by thread in $secs s: $(($all | Sort-Object -Descending) -join ' ')"
+  $sum / $secs / 10
+}
+Start-Sleep 6; $busy = Rest 20
+Stop-Process $app; Start-Sleep 1
+Setup 'stats=0', 'claude=0'
+$app = Start-Process $exe -PassThru; Start-Sleep 25; $idle = Rest 20
+$app.Refresh()
+Write-Host ("at rest: {0:n2} % of one core with PC stats, {1:n2} % without, {2:n0} MB" -f $busy, $idle, ($app.PrivateMemorySize64 / 1MB))
+Check 'is quiet at rest' ($busy -lt 6 -and $idle -lt 2)
 Stop-Process $app; Start-Sleep 1
 
 if ($hadTray) {

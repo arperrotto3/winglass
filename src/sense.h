@@ -7,5 +7,6 @@ struct Readings {
     long long seen = 0;                             // when Claude wrote them down, in seconds since 1970
 };
 void startSensing(HWND tell, UINT message); // a new reading every two seconds, on a thread of its own
+void sensePc(bool on); // the processor and graphics card are only asked while somebody looks
 Readings lastReading();
 int probe(const wchar_t* file);

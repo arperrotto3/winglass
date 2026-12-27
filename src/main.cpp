@@ -109,6 +109,7 @@ void Shared::readings() {
 }
 void Shared::apply() {
     Spring::bounce = set.bounce;
+    sensePc(set.stats);
     listenForWin(set.winKey && set.ownStart);
     readings();
     style();

@@ -1,6 +1,7 @@
 #include "sense.h"
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include <algorithm>
@@ -10,6 +11,8 @@
 
 static std::mutex lock;
 static Readings last;
+static std::atomic<bool> pc{true};
+void sensePc(bool on) { pc = on; }
 Readings lastReading() {
     std::lock_guard<std::mutex> g(lock);
     return last;
@@ -108,11 +111,15 @@ static void claude(Readings& r) {
     }
 }
 static Readings read() {
-    static Nvidia nv;
-    static Counter other;
     static int turn;
     static Readings kept;
     Readings r;
+    if (turn++ % 15 == 0) kept = {}, claude(kept);
+    r.five = kept.five;
+    r.week = kept.week;
+    r.seen = kept.seen;
+    if (!pc) return r;
+    static Nvidia nv;
     r.cpu = cpu();
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof m;
@@ -122,14 +129,11 @@ static Readings read() {
     if (nv.card && nv.temp && !nv.temp(nv.card, 0, &t)) r.gpuTemp = (float)t;
     if (nv.card && nv.rates && !nv.rates(nv.card, &use)) r.gpu = (float)use.gpu;
     else {
-        // Slow to ask, so only every other time.
+        // Slow to ask, so only every third time.
+        static Counter other;
         static float was = -1;
-        r.gpu = turn % 2 ? was : was = other.read();
+        r.gpu = turn % 3 ? was : was = other.read();
     }
-    if (turn++ % 15 == 0) kept = {}, claude(kept);
-    r.five = kept.five;
-    r.week = kept.week;
-    r.seen = kept.seen;
     return r;
 }
 void startSensing(HWND tell, UINT message) {
