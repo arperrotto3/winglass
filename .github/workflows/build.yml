@@ -2,6 +2,7 @@ name: build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 permissions:
   contents: read
@@ -24,3 +25,21 @@ jobs:
         with:
           name: winglass
           path: build/Release/winglass.exe
+
+  # Only for a version tag, only after all tests, and it does nothing but publish what they tested.
+  release:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: grep -q "VERSION ${TAG#v} " CMakeLists.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: winglass
+      - run: gh release create "$TAG" winglass.exe --verify-tag --title "WinGlass ${TAG#v}" --generate-notes

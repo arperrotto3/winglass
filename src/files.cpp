@@ -40,7 +40,7 @@ void walk(List& l, const std::wstring& dir, int depth) {
 void readFiles(HWND tell, UINT message) {
     {
         std::lock_guard<std::mutex> g(lock);
-        if (busy || (list && GetTickCount64() - done < 120000)) return;
+        if (busy || (list && GetTickCount64() - done < 15000)) return;
         busy = true;
     }
     std::thread([=] {
