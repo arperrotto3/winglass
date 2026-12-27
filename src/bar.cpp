@@ -103,7 +103,7 @@ void Bar::refresh(const std::vector<Open>& open) {
     DWORD pid = 0;
     GetWindowThreadProcessId(f, &pid);
     if (f != scene.front && pid != GetCurrentProcessId()) scene.front = f, dirty = true;
-    if (!refreshApps(scene.apps, open, app.wic.p, iconPx())) return;
+    if (!refreshApps(scene.apps, open)) return;
     dirty = true;
     if (!app.preview.want || app.over != this) return;
     // A window came or went while its picture was showing.
@@ -227,7 +227,11 @@ void Bar::click(int what) {
     } else if (what >= 0 && what < (int)scene.apps.size()) {
         App& a = scene.apps[what];
         if (a.windows.empty()) a.hop.v = 190;
-        showApp(a, scene.front);
+        HWND front = GetForegroundWindow();
+        DWORD pid = 0;
+        GetWindowThreadProcessId(front, &pid);
+        // The mark follows the click, not the window: that may take a moment.
+        scene.front = showApp(a, pid == GetCurrentProcessId() ? scene.front : front);
     }
 }
 void Bar::menu(int what) {

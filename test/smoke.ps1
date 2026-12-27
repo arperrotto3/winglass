@@ -20,6 +20,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string c, uint d);
   public static void Key(byte k, bool down) { keybd_event(k, 0, down ? 0u : 2u, UIntPtr.Zero); }
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   public static void Win() { keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x5B, 0, 2, UIntPtr.Zero); }
   public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
   [StructLayout(LayoutKind.Sequential)] public struct A { public int size; public IntPtr h; public uint cb, edge; public R rc; public IntPtr l; }
@@ -62,6 +63,10 @@ New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\WinGlass" | Out-Null
 
 $p = Start-Process $exe -ArgumentList '--shot', "`"$out\drawing.png`"" -Wait -PassThru
 Check "draws a picture (exit $($p.ExitCode))" ($p.ExitCode -eq 0)
+
+Start-Process $exe -ArgumentList '--icons', "`"$out\icons.txt`"" -Wait
+$ic = @(Get-Content "$out\icons.txt"); $ic | ForEach-Object { Write-Host "icon: $_" }
+Check 'icons have clean edges' (@($ic | Where-Object { $_ -match 'bad=0' -and $_ -notmatch ' 0x0' }).Count -eq 4)
 
 # What it reads. The Claude file is made up here, with the newest entry not at the end.
 $claude = "$env:APPDATA\Claude"; New-Item -ItemType Directory -Force $claude | Out-Null
@@ -111,6 +116,15 @@ $cb = Colours 'preview' $r; $cp = Colours 'preview' $v
 Check "neither is blank ($($cb.count), $($cp.count) colours)" ($cb.count -gt 40 -and $cp.count -gt 40)
 Click; Start-Sleep 2
 Check 'a click minimizes the program in front' { [W]::IsIconic($cm) }
+# How long from letting go of the button until the window is there?
+$ms = @()
+foreach ($k in 1..8) {
+  [W]::Down(); Start-Sleep -Milliseconds 40; $was = [W]::IsIconic($cm); $t = [Diagnostics.Stopwatch]::StartNew(); [W]::Up()
+  while ([W]::IsIconic($cm) -eq $was -and $t.ElapsedMilliseconds -lt 3000) { [Threading.Thread]::Sleep(0) }
+  $ms += $t.ElapsedMilliseconds; Start-Sleep -Milliseconds 700
+}
+Write-Host "click to window, ms: $($ms -join ' ')"
+Check 'clicks act at once' ((($ms | Sort-Object)[4]) -lt 60)
 [W]::Move($last + 60, $y); Start-Sleep 1; [W]::Move($last, $y); Start-Sleep 2
 $v = Rect (Panel)
 [W]::Move([int](($v.L + $v.Right) / 2), $v.B - 40); Start-Sleep 1
@@ -288,6 +302,47 @@ function CrashExplorer {
 $alone = -1
 if ($hadTray) { $alone = CrashExplorer; Write-Host "Explorer alone is back after $alone s"; Start-Sleep 5 }
 
+# --- the lists of networks and Bluetooth devices, with made-up ones
+$env:WINGLASS_TEST_RADIOS = '1'; Setup 'stats=0', 'claude=0', 'tray=0'
+$app = Start-Process $exe -PassThru; Start-Sleep 4
+$r = Rect (Bar); $y = [int](($r.T + $r.B) / 2)
+[W]::Move($r.Right - 86 - 8 - 24, $y); Click; Start-Sleep 2
+$q = [W]::FindWindow('WinGlassPanel', 'WinGlass quick settings'); $v = Rect $q; $small = $v.B - $v.T
+[W]::Move($v.L + 148, $v.T + 40); Click; Start-Sleep 2; $v = Rect $q; $list = $v.B - $v.T
+Shot 'networks'
+Check "the arrow opens the networks ($small -> $list)" ($list -gt $small + 150)
+[W]::Move($v.L + 120, $v.T + 58 + 46 * 3 + 20); Click; Start-Sleep 1; $v = Rect $q; $field = $v.B - $v.T
+Check 'a new network asks for its password' ($field -gt $list + 30)
+Keys 'abc'; Keys '{ENTER}'; Start-Sleep 1; $v = Rect $q
+Check 'and wants one that can be right' (($v.B - $v.T) -gt $field + 20)
+Keys 'defghijk'; Shot 'password'; Keys '{ENTER}'; Start-Sleep 2; $v = Rect $q
+Check 'and joins' ([Math]::Abs(($v.B - $v.T) - $list) -lt 4)
+Keys '{ESC}'; Start-Sleep 1; $v = Rect $q
+Check 'Esc goes back' ((Seen $q) -and [Math]::Abs(($v.B - $v.T) - $small) -lt 4)
+[W]::Move($v.L + 307, $v.T + 40); Click; Start-Sleep 2; Shot 'bluetooth'; $v = Rect $q
+Check 'and the other one the Bluetooth devices' (($v.B - $v.T) -gt $small + 50)
+Stop-Process $app; $env:WINGLASS_TEST_RADIOS = $null; Start-Sleep 1
+
+# --- windows of an administrator, with WinGlass as a normal program
+$tm = Start-Process taskmgr -PassThru; $ad = Open-App charmap; Start-Sleep 2
+$th = [W]::FindWindow('TaskManagerWindow', $null); if ($th -eq [IntPtr]::Zero) { $th = (Get-Process Taskmgr -ErrorAction SilentlyContinue | Select-Object -First 1).MainWindowHandle }
+Setup 'stats=0', 'claude=0', 'tray=0'; Remove-Item $pinsFile -ErrorAction SilentlyContinue; Set-Content $pinsFile '' -NoNewline
+runas /trustlevel:0x20000 "`"$exe`""; Start-Sleep 5
+Write-Host "Task Manager window $th, WinGlass: $(@(Get-Process winglass -ErrorAction SilentlyContinue).Count)"
+[W]::ShowWindow($th, 6) | Out-Null; Start-Sleep 1
+Write-Host "minimized: $([W]::IsIconic($th))"
+$sw = [W]::FindWindow('WinGlassPanel', 'WinGlass windows')
+Start-Process winver; Start-Sleep 2
+# Whichever place it has on the bar: try each icon until it comes up.
+$r = Rect (Bar); $y = [int](($r.T + $r.B) / 2); $back = $false
+for ($x = $r.L + 8 + 96 + 8 + 24; $x -lt $r.Right - 150 -and !$back; $x += 48) {
+  $icon0 = [W]::IsIconic($th); [W]::Move($x, $y); Click; Start-Sleep 3
+  if ($icon0 -and ![W]::IsIconic($th)) { $back = $true }
+}
+Shot 'administrator'
+Check 'a minimized Task Manager comes back from the bar' $back
+Get-Process Taskmgr, winver, charmap, winglass -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+
 # --- icons of the notification area. The program with the icon is there before us.
 $log = "$out\icon.txt"; $list = "$env:LOCALAPPDATA\WinGlass\trays.txt"
 $ic = Start-Process pwsh -ArgumentList '-NoProfile', '-STA', '-File', "`"$PSScriptRoot\icon.ps1`"", '-log', "`"$log`"" -PassThru -WindowStyle Hidden
@@ -310,9 +365,18 @@ $at = 0; for ($i = 0; $i -lt $all.Count; $i++) { if ($all[$i] -match 'Test icon'
 $ix = $v.L + 12 + ($at % 6) * 46 + 23; $iy = $v.T + 6 + [Math]::Floor($at / 6) * 46 + 23
 [W]::Move($ix, $iy); Click; Start-Sleep 1
 [W]::Right(); Start-Sleep 1
+Check 'the pop-up stays while the menu of an icon is open' (Seen $tp)
+Shot 'tray-menu'
+$mn = (Get-Content $log | Select-String '^Menu' | Select-Object -Last 1) -split ' '
+if ($mn.Count -ge 5) { [W]::Move([int]$mn[1] + 30, [int]$mn[2] + [int]([int]$mn[4] / 2)); Click; Start-Sleep 1 }
+Check 'and its choices work' ("$(Get-Content $log)" -match 'Chosen')
+[W]::Move($ix, $iy); Start-Sleep -Milliseconds 300
 $got = "$(Get-Content $log)"; Write-Host "icon heard: $got"
 Check 'the program hears the clicks' ($got -match 'Left' -and $got -match 'Right')
 [W]::mouse_event(0x20, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(0x40, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+if (!(Seen $tp)) { Write-Host 'the pop-up was closed' }
+[W]::Move(8, 8); Click; Start-Sleep 1
+Check 'a click elsewhere closes the pop-up' (!(Seen $tp))
 $r2 = Rect (Bar)
 Check 'middle click keeps it on the bar' (($r2.Right - $r2.L) -ge $r.Right - $r.L + 28)
 if ($hadTray) {

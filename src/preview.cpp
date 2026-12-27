@@ -45,6 +45,7 @@ void Preview::show(const App& app, float centre, const RECT& mon, int below, flo
     if (fresh) x.jump(x.to), w.jump(w.to), h.jump(h.to);
     want = true;
     a.to = 1;
+    a.k = 420, a.c = 36; // it opens calmly, and is out of the way at once
 }
 void Preview::step(float dt) {
     for (Spring* s : {&a, &x, &w, &h}) s->step(dt);

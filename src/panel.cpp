@@ -76,7 +76,7 @@ LRESULT Panel::message(UINT m, WPARAM w, LPARAM l) {
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return passive ? MA_NOACTIVATE : MA_ACTIVATE;
     case WM_ACTIVATE:
-        if (!passive && LOWORD(w) == WA_INACTIVE) close();
+        if (!passive && LOWORD(w) == WA_INACTIVE && !stays()) close();
         return 0;
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, hwnd, 0};

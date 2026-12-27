@@ -18,7 +18,7 @@ std::vector<Row> rows() {
         {L"Tint", &s.tint},
         {L"Size", &s.size, .8f, 1.4f},
         {L"Bounce", &s.bounce},
-        {L"Icon zoom", &s.magnify, 0, .4f},
+        {L"Hover zoom", &s.magnify, 0, .5f},
         {L"Colors from wallpaper", nullptr, 0, 1, &s.wallpaper},
         {L"PC stats", nullptr, 0, 1, &s.stats},
         {L"Claude usage", nullptr, 0, 1, &s.claude},

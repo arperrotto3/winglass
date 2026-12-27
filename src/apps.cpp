@@ -2,7 +2,12 @@
 #include <algorithm>
 #include <appmodel.h>
 #include <cstdio>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <dwmapi.h>
 #include <propkey.h>
 #include <propsys.h>
@@ -49,41 +54,147 @@ static std::wstring appIdOf(HWND w) {
     return FAILED(SHGetPropertyStoreForWindow(w, __uuidof(IPropertyStore), s.pv())) ? L"" : textOf(s.p, APP_ID);
 }
 
-// `what` is a path or a shell:AppsFolder address.
-Com<IWICBitmap> loadIcon(IWICImagingFactory* wic, const std::wstring& what, int px) {
+// ---- icons
+
+// Windows hands out icons with their edges in one of two notations, and does not say which. Taken for
+// the wrong one, every soft edge glows. A colour brighter than its own opacity gives the first one away.
+static bool tidy(std::vector<BYTE>& p, UINT w, UINT h, float& filled) {
+    bool raw = false, any = false;
+    UINT l = w, r = 0, t = h, b = 0;
+    for (size_t i = 0; i < p.size(); i += 4) {
+        BYTE a = p[i + 3];
+        any |= a != 0;
+        raw |= p[i] > a || p[i + 1] > a || p[i + 2] > a;
+        if (a > 8) {
+            UINT x = (UINT)(i / 4 % w), y = (UINT)(i / 4 / w);
+            l = std::min(l, x), r = std::max(r, x), t = std::min(t, y), b = std::max(b, y);
+        }
+    }
+    if (!any) return false;
+    if (raw) for (size_t i = 0; i < p.size(); i += 4) for (int c = 0; c < 3; c++) p[i + c] = (BYTE)((p[i + c] * p[i + 3] + 127) / 255);
+    filled = r >= l ? std::max((float)(r - l + 1) / w, (float)(b - t + 1) / h) : 0;
+    return true;
+}
+static Com<IWICBitmap> shellIcon(IWICImagingFactory* wic, IShellItemImageFactory* f, int px, float& filled) {
+    Com<IWICBitmap> raw, out;
+    HBITMAP h = nullptr;
+    UINT w = 0, n = 0;
+    if (FAILED(f->GetImage({px, px}, SIIGBF_ICONONLY, &h)) || !h) return out;
+    wic->CreateBitmapFromHBITMAP(h, nullptr, WICBitmapUseAlpha, raw.put());
+    DeleteObject(h);
+    if (!raw || FAILED(raw->GetSize(&w, &n)) || !w || !n) return out;
+    std::vector<BYTE> p((size_t)w * n * 4);
+    if (FAILED(raw->CopyPixels(nullptr, w * 4, (UINT)p.size(), p.data())) || !tidy(p, w, n, filled)) return out;
+    wic->CreateBitmapFromMemory(w, n, GUID_WICPixelFormat32bppPBGRA, w * 4, (UINT)p.size(), p.data(), out.put());
+    return out;
+}
+// `what` is a path or a shell:AppsFolder address. The largest picture there is, brought down to a size
+// that is enough for every scale; drawing takes care of the rest.
+Com<IWICBitmap> loadIcon(IWICImagingFactory* wic, const std::wstring& what) {
+    const UINT ENOUGH = 128;
     Com<IWICBitmap> out;
     Com<IShellItemImageFactory> f;
     if (SUCCEEDED(SHCreateItemFromParsingName(what.c_str(), nullptr, __uuidof(IShellItemImageFactory), f.pv()))) {
-        HBITMAP h = nullptr;
-        SIZE s{px, px};
-        if (SUCCEEDED(f->GetImage(s, SIIGBF_ICONONLY, &h)) && h) {
-            wic->CreateBitmapFromHBITMAP(h, nullptr, WICBitmapUsePremultipliedAlpha, out.put());
-            DeleteObject(h);
+        float filled = 0;
+        out = shellIcon(wic, f.p, 256, filled);
+        // An old program has no large icon. Windows then puts the small one into the middle of nothing.
+        if (out && filled < .45f) {
+            if (auto small_ = shellIcon(wic, f.p, 48, filled)) out = small_;
         }
     }
     if (!out) {
         SHFILEINFOW i{};
+        Com<IWICBitmap> raw;
+        Com<IWICFormatConverter> c;
         if (SHGetFileInfoW(what.c_str(), 0, &i, sizeof i, SHGFI_ICON | SHGFI_LARGEICON) && i.hIcon) {
-            wic->CreateBitmapFromHICON(i.hIcon, out.put());
+            if (SUCCEEDED(wic->CreateBitmapFromHICON(i.hIcon, raw.put())) && SUCCEEDED(wic->CreateFormatConverter(c.put())) &&
+                SUCCEEDED(c->Initialize(raw.p, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+                wic->CreateBitmapFromSource(c.p, WICBitmapCacheOnLoad, out.put());
             DestroyIcon(i.hIcon);
         }
     }
-    if (!out) return out;
-    // Direct2D wants exactly this pixel format.
-    Com<IWICFormatConverter> c;
-    Com<IWICBitmap> same;
-    if (SUCCEEDED(wic->CreateFormatConverter(c.put())) &&
-        SUCCEEDED(c->Initialize(out.p, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
-        wic->CreateBitmapFromSource(c.p, WICBitmapCacheOnLoad, same.put());
-    return same;
+    UINT w = 0, h = 0;
+    if (out) out->GetSize(&w, &h);
+    if (w > ENOUGH) {
+        Com<IWICBitmapScaler> s;
+        Com<IWICBitmap> less;
+        if (SUCCEEDED(wic->CreateBitmapScaler(s.put())) && SUCCEEDED(s->Initialize(out.p, ENOUGH, ENOUGH * h / w, WICBitmapInterpolationModeFant)) &&
+            SUCCEEDED(wic->CreateBitmapFromSource(s.p, WICBitmapCacheOnLoad, less.put()))) out = less;
+    }
+    return out;
 }
 
-static std::map<std::wstring, Com<IWICBitmap>> icons;
-Com<IWICBitmap> iconOf(IWICImagingFactory* wic, const std::wstring& what, int px) {
-    auto it = icons.find(what);
-    return it != icons.end() ? it->second : icons[what] = loadIcon(wic, what, px);
+// ---- things that take a moment happen elsewhere, in the order they were asked for
+
+namespace {
+struct Work {
+    std::mutex lock;
+    std::condition_variable wake;
+    std::deque<std::function<void()>> jobs;
+    bool started = false;
+    void add(std::function<void()> f) {
+        std::lock_guard<std::mutex> g(lock);
+        jobs.push_back(std::move(f));
+        wake.notify_one();
+        if (started) return;
+        started = true;
+        std::thread([this] {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            for (;;) {
+                std::function<void()> f;
+                {
+                    std::unique_lock<std::mutex> g(lock);
+                    wake.wait(g, [this] { return !jobs.empty(); });
+                    f = std::move(jobs.front());
+                    jobs.pop_front();
+                }
+                f();
+            }
+        }).detach();
+    }
+};
+Work &pictures = *new Work, &windows_ = *new Work;
+struct Known { Com<IWICBitmap> icon; bool done = false; };
+std::mutex iconLock;
+std::map<std::wstring, Known>& known = *new std::map<std::wstring, Known>;
+HWND iconTell;
+UINT iconMessage;
 }
-void forgetIcons() { icons.clear(); }
+void tellIcons(HWND who, UINT message) { iconTell = who, iconMessage = message; }
+IconState iconOf(const std::wstring& what, const std::wstring& before, Com<IWICBitmap>& out) {
+    std::lock_guard<std::mutex> g(iconLock);
+    auto it = known.find(what);
+    if (it != known.end()) {
+        out = it->second.icon;
+        return !it->second.done ? IconState::Coming : out ? IconState::There : IconState::None;
+    }
+    known[what];
+    pictures.add([what, before] {
+        static Com<IWICImagingFactory>& wic = *new Com<IWICImagingFactory>;
+        if (!wic) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), wic.pv());
+        Com<IWICBitmap> b;
+        if (wic && !before.empty()) b = loadIcon(wic.p, before);
+        if (wic && !b) b = loadIcon(wic.p, what);
+        {
+            std::lock_guard<std::mutex> g(iconLock);
+            known[what].icon = b;
+            known[what].done = true;
+        }
+        PostMessageW(iconTell, iconMessage, 0, 0);
+    });
+    return IconState::Coming;
+}
+bool fillIcons(std::vector<App>& apps) {
+    bool more = false;
+    for (auto& a : apps) {
+        if (a.state != IconState::Coming) continue;
+        bool path = a.pinned && a.key.find(L'\\') != std::wstring::npos;
+        a.state = iconOf(a.launch, path ? a.key : L"", a.icon);
+        a.seen.to = a.state == IconState::Coming ? 0.f : 1.f;
+        more |= a.state != IconState::Coming;
+    }
+    return more;
+}
 
 // ---- pins
 
@@ -208,7 +319,7 @@ std::vector<Open> openWindows() {
     return out;
 }
 
-bool refreshApps(std::vector<App>& apps, const std::vector<Open>& open, IWICImagingFactory* wic, int px) {
+bool refreshApps(std::vector<App>& apps, const std::vector<Open>& open) {
     bool changed = false;
     std::vector<std::vector<HWND>> before;
     for (auto& a : apps) {
@@ -226,9 +337,6 @@ bool refreshApps(std::vector<App>& apps, const std::vector<Open>& open, IWICImag
         a.name = p.name;
         a.launch = p.launch;
         a.pinned = true;
-        bool path = p.key.find(L'\\') != std::wstring::npos;
-        if (path) a.icon = iconOf(wic, p.key, px);
-        if (!a.icon) a.icon = iconOf(wic, p.launch, px);
         apps.push_back(std::move(a));
     }
     for (auto& o : open) {
@@ -239,13 +347,12 @@ bool refreshApps(std::vector<App>& apps, const std::vector<Open>& open, IWICImag
             a.id = o.id;
             a.launch = o.launch;
             a.name = o.name;
-            a.icon = iconOf(wic, o.launch, px);
             apps.push_back(std::move(a));
             it = apps.end() - 1;
         }
         it->windows.push_back(o.window);
     }
-    changed = apps.size() != known;
+    changed = fillIcons(apps) || apps.size() != known;
     for (size_t i = 0; i < apps.size(); i++) {
         App& a = apps[i];
         // The order of windows changes with every click; which ones there are does not.
@@ -259,8 +366,8 @@ bool refreshApps(std::vector<App>& apps, const std::vector<Open>& open, IWICImag
     return changed;
 }
 
-void showApp(App& a, HWND front) {
-    if (a.windows.empty()) return start(a.launch);
+HWND showApp(App& a, HWND front) {
+    if (a.windows.empty()) return start(a.launch), nullptr;
     auto at = std::find(a.windows.begin(), a.windows.end(), front);
     HWND w;
     if (at == a.windows.end()) {
@@ -269,26 +376,86 @@ void showApp(App& a, HWND front) {
         for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT))
             if (std::find(a.windows.begin(), a.windows.end(), h) != a.windows.end() && !IsIconic(h)) { w = h; break; }
     } else if (a.windows.size() == 1) {
-        ShowWindowAsync(front, SW_MINIMIZE);
-        return;
+        minimize(front);
+        return nullptr;
     } else {
         w = ++at == a.windows.end() ? a.windows.front() : *at;
     }
     bring(w);
+    return w;
 }
-void start(const std::wstring& launch) { ShellExecuteW(nullptr, L"open", launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+void start(const std::wstring& launch) {
+    AllowSetForegroundWindow(ASFW_ANY); // the new program may come to the front
+    // Windows can take half a second for this, and nothing on the bar would move meanwhile.
+    pictures.add([launch] {
+        std::thread([launch] {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            SHELLEXECUTEINFOW i{};
+            i.cbSize = sizeof i;
+            i.fMask = SEE_MASK_NOASYNC;
+            i.lpFile = launch.c_str();
+            i.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&i);
+            CoUninitialize();
+        }).detach();
+    });
+}
 void closeApp(const App& a) {
     for (HWND w : a.windows) PostMessageW(w, WM_CLOSE, 0, 0);
 }
+// A program that runs as administrator does not take orders from one that does not.
+static bool above(HWND w) {
+    auto level = [](HANDLE p) {
+        HANDLE t = nullptr;
+        DWORD n = 0, r = 0;
+        BYTE b[256];
+        if (OpenProcessToken(p, TOKEN_QUERY, &t)) {
+            if (GetTokenInformation(t, TokenIntegrityLevel, b, sizeof b, &n)) {
+                PSID s = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(b)->Label.Sid;
+                r = *GetSidSubAuthority(s, *GetSidSubAuthorityCount(s) - 1);
+            }
+            CloseHandle(t);
+        }
+        return r;
+    };
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return true;
+    DWORD other = level(p);
+    CloseHandle(p);
+    return !other || other > level(GetCurrentProcess());
+}
+void minimize(HWND w) {
+    windows_.add([w] {
+        ShowWindowAsync(w, SW_MINIMIZE);
+        if (!above(w)) return;
+        // It does not listen to us. Then at least the window below it comes to the front.
+        Sleep(60);
+        if (IsIconic(w)) return;
+        for (HWND n = GetWindow(w, GW_HWNDNEXT); n; n = GetWindow(n, GW_HWNDNEXT))
+            if (belongsOnBar(n) && !IsIconic(n)) return (void)SetForegroundWindow(n);
+    });
+}
 void bring(HWND w) {
-    if (IsIconic(w)) ShowWindowAsync(w, SW_RESTORE);
-    // Windows only lets the one in front decide who comes next, or whoever made the last input. A key
-    // without meaning is one.
-    INPUT i[2]{};
-    for (auto& n : i) n.type = INPUT_KEYBOARD, n.ki.wVk = 0xE8, n.ki.dwExtraInfo = 0x57474C53;
-    i[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    if (!SetForegroundWindow(w) || GetForegroundWindow() != w) {
-        SendInput(2, i, sizeof(INPUT));
-        if (!SetForegroundWindow(w)) SwitchToThisWindow(w, TRUE);
-    }
+    windows_.add([w] {
+        bool strict = above(w);
+        if (IsIconic(w)) {
+            // This call is the one way that also works on the windows of an administrator.
+            std::wstring package;
+            // Task Manager is a special case that Windows itself knows: started again, it shows the one there is.
+            if (strict && stem(lower(programOf(w, package))) == L"taskmgr") return start(L"taskmgr.exe");
+            if (strict) SwitchToThisWindow(w, TRUE);
+            else ShowWindowAsync(w, SW_RESTORE);
+        }
+        // Windows only lets the one in front decide who comes next, or whoever made the last input. A key
+        // without meaning is one.
+        INPUT i[2]{};
+        for (auto& n : i) n.type = INPUT_KEYBOARD, n.ki.wVk = 0xE8, n.ki.dwExtraInfo = 0x57474C53;
+        i[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        if (!SetForegroundWindow(w) || GetForegroundWindow() != w) {
+            SendInput(2, i, sizeof(INPUT));
+            if (!SetForegroundWindow(w) || GetForegroundWindow() != w) SwitchToThisWindow(w, TRUE);
+        }
+    });
 }

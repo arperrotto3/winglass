@@ -14,6 +14,7 @@ void TrayPanel::toggle(Bar& from, float centre) {
     W = std::max(236.f, std::min(n, COLS) * C + EDGE * 2);
     H = (n + COLS - 1) / COLS * C + EDGE + FOOT;
     pressed = -1;
+    menuOf = 0;
     open(from, centre);
 }
 void TrayPanel::update() {
@@ -57,7 +58,29 @@ void TrayPanel::release() {
 }
 void TrayPanel::other() {
     int i = at(mx, my);
-    if (i >= 0) clickTray(icons[i], TrayClick::Right);
+    if (i < 0) return;
+    // Its menu takes the keyboard. The pop-up stays until something is clicked that is neither of them.
+    GetWindowThreadProcessId(icons[i].window, &menuOf);
+    SetTimer(app.host, HOLD, 60, nullptr);
+    clickTray(icons[i], TrayClick::Right);
+}
+void TrayPanel::watch() {
+    auto end = [&](bool shut) {
+        KillTimer(app.host, HOLD);
+        menuOf = 0;
+        if (shut) close();
+    };
+    if (!want) return end(false);
+    DWORD front = 0, under = 0;
+    POINT p;
+    GetCursorPos(&p);
+    HWND at_ = WindowFromPoint(p);
+    GetWindowThreadProcessId(GetForegroundWindow(), &front);
+    GetWindowThreadProcessId(at_, &under);
+    bool pressed_ = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8001;
+    if (pressed_ && at_ != hwnd && under != menuOf) return end(true);
+    if (GetForegroundWindow() == hwnd) return; // the menu is closed, and it is our turn again
+    if (front && front != menuOf && front != GetCurrentProcessId()) end(true);
 }
 void TrayPanel::middle() {
     int i = at(mx, my);

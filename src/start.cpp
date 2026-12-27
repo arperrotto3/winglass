@@ -35,7 +35,7 @@ static void picture(std::vector<std::shared_ptr<StartItem>> list) {
             CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), wic.pv());
             for (auto& i : list) {
                 if (!wic || mine != round_) break;
-                Com<IWICBitmap> b = loadIcon(wic.p, i->launch, 96);
+                Com<IWICBitmap> b = loadIcon(wic.p, i->launch);
                 {
                     std::lock_guard<std::mutex> g(lock);
                     i->icon = b;
@@ -119,7 +119,7 @@ void StartMenu::scan() {
             int done = 0;
             for (auto& n : list) {
                 if (!wic || n->icon) continue;
-                Com<IWICBitmap> b = loadIcon(wic.p, n->launch, 96);
+                Com<IWICBitmap> b = loadIcon(wic.p, n->launch);
                 {
                     std::lock_guard<std::mutex> g(lock);
                     n->icon = b;

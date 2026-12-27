@@ -19,7 +19,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
       - run: test/smoke.ps1 -exe "$PWD\build\Release\winglass.exe" -out "$PWD\shots"
         shell: pwsh
-        timeout-minutes: 12
+        timeout-minutes: 15
       - uses: actions/upload-artifact@v4
         if: always()
         with:

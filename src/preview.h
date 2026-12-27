@@ -21,7 +21,7 @@ struct Preview {
 
     // `centre` is the icon's, in units from the left of the monitor; `below` the top of the bar in pixels.
     void show(const App& app, float centre, const RECT& mon, int below, float scale, Painter& p);
-    void hide() { want = false; a.to = 0; hover = -1; }
+    void hide() { want = false; a.to = 0; hover = -1; a.k = 1100; a.c = 62; }
     void step(float dt);
     bool still() const { return a.rest() && x.rest() && w.rest() && h.rest(); }
     bool open() const { return want || a.x > .02f; }

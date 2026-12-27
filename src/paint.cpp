@@ -1,5 +1,6 @@
 #include "paint.h"
 #include <algorithm>
+#include <d2d1_1.h>
 #include <d2d1helper.h>
 using namespace D2D1;
 
@@ -97,7 +98,7 @@ void Scene::step(float dt) {
     for (auto& g : gauges) g.level.step(dt);
     float x = appsL();
     for (auto& a : apps) {
-        for (Spring* s : {&a.size, &a.zoom, &a.press, &a.hop, &a.mark, &a.slide}) s->step(dt);
+        for (Spring* s : {&a.size, &a.zoom, &a.press, &a.hop, &a.mark, &a.slide, &a.seen}) s->step(dt);
         float w = CELL * std::max(0.f, a.size.x);
         a.x = x + w / 2;
         x += w;
@@ -129,7 +130,7 @@ bool Scene::still() const {
     for (const Spring* s : {&start, &startPress, &grid, &gridPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA})
         if (!s->rest()) return false;
     for (auto& g : gauges) if (!g.level.rest()) return false;
-    return std::all_of(apps.begin(), apps.end(), [](const App& a) { return a.size.rest() && a.zoom.rest() && a.press.rest() && a.hop.rest() && a.mark.rest() && a.slide.rest(); });
+    return std::all_of(apps.begin(), apps.end(), [](const App& a) { return a.size.rest() && a.zoom.rest() && a.press.rest() && a.hop.rest() && a.mark.rest() && a.slide.rest() && a.seen.rest(); });
 }
 
 HRESULT Painter::init() {
@@ -176,6 +177,11 @@ void Painter::pane(ID2D1RenderTarget* rt, float W, float H) {
     linear({0, 0}, {0, H}, {{0, ColorF(1.f, 1.f, 1.f, .55f)}, {.5f, ColorF(1.f, 1.f, 1.f, .12f)}, {1, ColorF(1.f, 1.f, 1.f, .22f)}},
            [&](ID2D1Brush* g) { rt->DrawRoundedRectangle(RoundedRect(RectF(.5f, .5f, W - .5f, H - .5f), 7.5f, 7.5f), g, 1); });
 }
+void Painter::picture(ID2D1RenderTarget* rt, ID2D1Bitmap* b, D2D1_RECT_F r, float alpha) {
+    Com<ID2D1DeviceContext> dc;
+    if (SUCCEEDED(rt->QueryInterface(__uuidof(ID2D1DeviceContext), dc.pv()))) dc->DrawBitmap(b, r, alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+    else rt->DrawBitmap(b, r, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+}
 void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
     D2D1_MATRIX_3X2_F base;
     rt->GetTransform(&base);
@@ -205,7 +211,14 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
     // Scaled around the bottom of the icon, so it grows upwards.
     auto place = [&](float x, float zoom, float press, float lift) {
         float k = zoom * (1 - .16f * press);
-        rt->SetTransform(Matrix3x2F::Scale(k, k, Point2F(0, ICON / 2)) * Matrix3x2F::Translation(x, mid - 1.5f - lift) * (*world));
+        float y = mid - 1.5f - lift + (zoom - 1) * 12; // mostly upwards, a little down, so it stays on the bar
+        if (std::fabs(k - 1) < .002f && lift == 0) {
+            // At rest on whole pixels, or every edge would be blurred.
+            float sx = world->_11, sy = world->_22;
+            x = (std::round((x - ICON / 2) * sx + world->_31) - world->_31) / sx + ICON / 2;
+            y = (std::round((y - ICON / 2) * sy + world->_32) - world->_32) / sy + ICON / 2;
+        }
+        rt->SetTransform(Matrix3x2F::Scale(k, k, Point2F(0, ICON / 2)) * Matrix3x2F::Translation(x, y) * (*world));
     };
     place(s.startX(), s.start.x, s.startPress.x, 0);
     for (int i = 0; i < 4; i++)
@@ -235,9 +248,9 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
         place(ax, a.zoom.x * k, a.press.x, a.hop.x);
         auto r = RectF(-ICON / 2, -ICON / 2, ICON / 2, ICON / 2);
         if (!a.bitmap && a.icon) rt->CreateBitmapFromWicBitmap(a.icon.p, nullptr, a.bitmap.put());
-        float alpha = std::min(1.f, k);
+        float alpha = std::min(1.f, k) * std::clamp(a.seen.x, 0.f, 1.f);
         if (a.bitmap) {
-            rt->DrawBitmap(a.bitmap.p, r, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            picture(rt, a.bitmap.p, r, alpha);
         } else {
             // No icon: its first letter, in a colour of its own.
             unsigned h = 0;
@@ -278,7 +291,7 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
         auto& t = s.tray[i];
         if (!t.bitmap && t.icon) rt->CreateBitmapFromWicBitmap(t.icon.p, nullptr, t.bitmap.put());
         float x = s.trayX(i), r_ = s.pressed == Scene::TRAY - i ? 7.5f : 9;
-        if (t.bitmap) rt->DrawBitmap(t.bitmap.p, RectF(x - r_, mid - r_, x + r_, mid + r_), 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        if (t.bitmap) picture(rt, t.bitmap.p, RectF(x - r_, mid - r_, x + r_, mid + r_), 1);
     }
     for (size_t i = 0; i < s.gauges.size(); i++) {
         auto& u = s.gauges[i];

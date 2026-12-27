@@ -50,7 +50,7 @@ template <class S, class B, class F> static void eachSetting(S& s, B flag, F num
     number(L"size", s.size, .8f, 1.4f);
     number(L"tint", s.tint, 0.f, 1.f);
     number(L"bounce", s.bounce, 0.f, 1.f);
-    number(L"magnify", s.magnify, 0.f, .4f);
+    number(L"magnify", s.magnify, 0.f, .5f);
 }
 void Settings::load() {
     glass = std::clamp(readInt(L"glass", glass), 0, 2);
@@ -226,7 +226,6 @@ void Shared::screens() {
     closePanels();
     over = nullptr;
     bars.clear();
-    forgetIcons();
     if (FAILED(graphics())) return;
     std::vector<HMONITOR> all{MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)};
     if (set.allScreens)
@@ -276,6 +275,15 @@ static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     switch (m) {
+    case WM_ICON:
+        for (auto& b : app.bars) if (fillIcons(b->scene.apps)) b->dirty = true;
+        app.switcher.icons();
+        return 0;
+    case WM_FRONT:
+        // Whoever comes to the front is marked at once; what else has changed can wait a moment.
+        for (auto& b : app.bars) if (b->scene.front != reinterpret_cast<HWND>(l)) b->scene.front = reinterpret_cast<HWND>(l), b->dirty = true;
+        SetTimer(h, SETTLE, 40, nullptr);
+        return 0;
     case WM_REFRESH: SetTimer(h, SETTLE, 40, nullptr); return 0;
     case WM_READING: app.readings(); return 0;
     case WM_FOUND:
@@ -312,6 +320,8 @@ static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         } else if (w == SWITCH) {
             KillTimer(h, w);
             app.switcher.appear();
+        } else if (w == HOLD) {
+            app.tray.watch();
         } else if (w == SURE) {
             KillTimer(h, w);
             app.start.sure = -1;
@@ -401,7 +411,7 @@ static void CALLBACK noticed(HWINEVENTHOOK, DWORD what, HWND w, LONG object, LON
     if (what == EVENT_OBJECT_SHOW && app.set.replace && w == windowsTray()) ShowWindowAsync(w, SW_HIDE);
     DWORD pid = 0;
     GetWindowThreadProcessId(w, &pid);
-    if (pid != GetCurrentProcessId()) PostMessageW(app.host, WM_REFRESH, 0, 0);
+    if (pid != GetCurrentProcessId()) PostMessageW(app.host, what == EVENT_SYSTEM_FOREGROUND ? WM_FRONT : WM_REFRESH, 0, reinterpret_cast<LPARAM>(w));
 }
 
 // ---- a picture of the bar, for tests and the README
@@ -421,6 +431,8 @@ static int shot(const wchar_t* path) {
         a.key = a.name = names[i];
         a.pinned = true;
         a.size.jump(1);
+        a.state = IconState::None;
+        a.seen.jump(1);
         if (i % 2 == 0 || i == 3) a.windows.push_back(reinterpret_cast<HWND>((INT_PTR)(i + 1)));
         s.apps.push_back(a);
     }
@@ -462,6 +474,27 @@ static int shot(const wchar_t* path) {
     return ok ? 0 : 5;
 }
 
+// Are the soft edges of the icons in the notation Direct2D expects? No colour may be brighter than its opacity.
+static int iconTest(const wchar_t* file) {
+    Com<IWICImagingFactory> wic;
+    FILE* f = _wfopen(file, L"w");
+    if (!f || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), wic.pv()))) return 1;
+    wchar_t dir[MAX_PATH];
+    GetWindowsDirectoryW(dir, MAX_PATH);
+    for (const wchar_t* n : {L"\\explorer.exe", L"\\System32\\charmap.exe", L"\\System32\\mspaint.exe", L"\\System32\\Taskmgr.exe"}) {
+        auto b = loadIcon(wic.p, std::wstring(dir) + n);
+        UINT w = 0, h = 0;
+        int soft = 0, bad = 0;
+        if (b && SUCCEEDED(b->GetSize(&w, &h))) {
+            std::vector<BYTE> p((size_t)w * h * 4);
+            b->CopyPixels(nullptr, w * 4, (UINT)p.size(), p.data());
+            for (size_t i = 0; i < p.size(); i += 4) soft += p[i + 3] > 0 && p[i + 3] < 255, bad += p[i] > p[i + 3] || p[i + 1] > p[i + 3] || p[i + 2] > p[i + 3];
+        }
+        fwprintf(f, L"%ls %ux%u soft=%d bad=%d\n", n, w, h, soft, bad);
+    }
+    fclose(f);
+    return 0;
+}
 static HWND window(WNDPROC p, const wchar_t* name, const wchar_t* title, DWORD ex) {
     WNDCLASSEXW c{};
     c.cbSize = sizeof c;
@@ -483,6 +516,7 @@ static int run() {
     if (SUCCEEDED(hr)) hr = app.paint.init();
     if (SUCCEEDED(hr)) hr = app.gfx.init();
     app.host = window(hostProc, L"WinGlassHost", L"WinGlass host", 0);
+    tellIcons(app.host, WM_ICON);
     app.preview.hwnd = window(previewProc, L"WinGlassPreview", L"WinGlass preview", WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP);
     if (!app.host || !app.preview.hwnd || !app.start.create(L"WinGlass Start") || !app.apps.create(L"WinGlass Apps") || !app.tray.create(L"WinGlass tray icons") || !app.quick.create(L"WinGlass quick settings") || !app.switcher.create(L"WinGlass windows") || !app.settings.create(L"WinGlass settings")) hr = E_FAIL;
     if (SUCCEEDED(hr)) {
@@ -583,6 +617,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     else if (n > 1 && !lstrcmpW(arg[1], L"--restore")) restoreTaskbar(), r = 0;
     else if (n > 1 && !lstrcmpW(arg[1], L"--check")) r = SUCCEEDED(app.paint.init()) ? 5757 : 1;
     else if (n > 2 && !lstrcmpW(arg[1], L"--shot")) r = shot(arg[2]);
+    else if (n > 2 && !lstrcmpW(arg[1], L"--icons")) r = iconTest(arg[2]);
     else if (n > 2 && !lstrcmpW(arg[1], L"--probe")) r = probe(arg[2]);
     else r = run();
     // The process ends here; Windows cleans up faster and more safely than we could.

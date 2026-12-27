@@ -4,6 +4,10 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $n = New-Object System.Windows.Forms.NotifyIcon
 $n.Icon = [System.Drawing.SystemIcons]::Information
 $n.Text = 'Test icon one'
+$m = New-Object System.Windows.Forms.ContextMenuStrip
+$i = $m.Items.Add('A choice of the menu'); $i.add_Click({ Add-Content $log 'Chosen' })
+$m.add_Opened({ Add-Content $log "Menu $($m.Left) $($m.Top) $($m.Width) $($m.Height)" })
+$n.ContextMenuStrip = $m
 $n.Visible = $true
 $n.add_MouseClick({ param($s, $e) Add-Content $log "$($e.Button)" })
 $n.add_MouseDoubleClick({ param($s, $e) Add-Content $log 'Double' })

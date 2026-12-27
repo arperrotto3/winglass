@@ -5,6 +5,7 @@
 #include "preview.h"
 #include "tray.h"
 #include "update.h"
+#include "links.h"
 #include "volume.h"
 #include "wallpaper.h"
 #include <memory>
@@ -44,7 +45,6 @@ struct Bar {
     ~Bar();
     bool create(HMONITOR m);
     int px(float v) const { return (int)std::lround(v * scale); }
-    int iconPx() const { return px(ICON * 1.4f); }
     bool step(float dt); // true while something moves
     void draw(bool wait);
     void place();
@@ -84,6 +84,7 @@ struct Panel {
 protected:
     int bottom_ = 0, left_ = 0, middle_ = 0;
     virtual bool moving(float) { return false; }
+    virtual bool stays() { return false; } // although something else came to the front
     virtual void paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) = 0;
     virtual void press() {}
     virtual void drag() {}
@@ -148,12 +149,15 @@ struct TrayPanel : Panel {
     std::vector<Com<ID2D1Bitmap>> bitmaps;
     int pressed = -1;
     ULONGLONG clicked = 0;
+    DWORD menuOf = 0; // the program whose menu is open; the pop-up stays for it
+    void watch();
     std::wstring clickedKey;
     void toggle(Bar& from, float centre);
     void update();
     int at(float x, float y) const;
 protected:
     void paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) override;
+    bool stays() override { return menuOf != 0; }
     void press() override { pressed = at(mx, my); }
     void release() override;
     void other() override;
@@ -168,6 +172,21 @@ struct QuickPanel : Panel {
     ULONGLONG radioHold = 0, lightHold = 0;
     Spring volume{0, 520, 40}, bright{0, 520, 40}, wifiOn{0, 420, 36}, blueOn{0, 420, 36};
     float yTiles = 0, yVolume = 0, yLight = 0, yOuts = 0;
+    // The two lists: 0 is the first page, 1 the networks, 2 the Bluetooth devices.
+    int page = 0, skip = 0, open_ = -1;
+    Nets nets;
+    std::vector<BlueDevice> blue;
+    bool looking = false, showKey = false;
+    std::wstring busy, note, typed; // what is being connected, what went wrong, and the password as it is typed
+    Spring height{0, 420, 38};
+    void turn(int to);
+    void pick(int i);
+    void join();
+    void forgetTyped();
+    int rowsShown() const;
+    int count() const { return page == 1 ? (int)nets.list.size() : (int)blue.size(); }
+    float rowY(int i) const;
+    void paintList(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k);
     void toggle(Bar& from, float centre);
     void update();
 protected:
@@ -178,21 +197,35 @@ protected:
     void drag() override;
     void release() override;
     void wheel(float n) override;
-    void key(WPARAM k) override { if (k == VK_ESCAPE) close(); }
+    void key(WPARAM k) override;
+    void type(wchar_t c) override;
 };
 struct Switcher : Panel {
     enum { NEXT = 1, BACK, UP, DOWN, DONE, CANCEL };
-    struct Tile { HWND window; HTHUMBNAIL thumb = nullptr; std::wstring title; Com<IWICBitmap> icon; Com<ID2D1Bitmap> bitmap; };
+    struct Tile {
+        HWND window = nullptr;
+        HTHUMBNAIL thumb = nullptr;
+        std::wstring title, name, launch;
+        Com<IWICBitmap> icon;
+        Com<ID2D1Bitmap> bitmap;
+        Spring rise{0, 300, 30}, grow{0, 520, 34};
+    };
     std::vector<Tile> tiles;
+    HWND shade = nullptr; // darkens the screen behind
+    float age = 0;
     int selected = 0, cols = 1;
     bool ready = false; // Alt is held, and a window is chosen
     float tw = 0, th = 0;
     Spring selX{0, 520, 40}, selY{0, 520, 40};
     POINT rested{};
     Switcher() { passive = centred = true; }
+    void icons();
     void command(int what);
     void appear();
+    void leave();
     void drop();
+    D2D1_RECT_F card(int i) const;
+    D2D1_RECT_F now(int i) const;
 protected:
     void fill();
     int at(float x, float y) const;
@@ -248,8 +281,8 @@ struct Shared {
 };
 extern Shared app;
 
-enum { TICK = 1, SETTLE, HOVER, UNHOVER, QUIET, SURE, SWITCH };
-const UINT WM_APPBAR = WM_APP + 1, WM_REFRESH = WM_APP + 2, WM_READING = WM_APP + 3, WM_FOUND = WM_APP + 4, WM_WINKEY = WM_APP + 5, WM_TRAY = WM_APP + 6, WM_QUICK = WM_APP + 7, WM_SWITCH = WM_APP + 8, WM_UPDATE = WM_APP + 9;
+enum { TICK = 1, SETTLE, HOVER, UNHOVER, QUIET, SURE, SWITCH, HOLD };
+const UINT WM_APPBAR = WM_APP + 1, WM_REFRESH = WM_APP + 2, WM_READING = WM_APP + 3, WM_FOUND = WM_APP + 4, WM_WINKEY = WM_APP + 5, WM_TRAY = WM_APP + 6, WM_QUICK = WM_APP + 7, WM_SWITCH = WM_APP + 8, WM_UPDATE = WM_APP + 9, WM_ICON = WM_APP + 10, WM_FRONT = WM_APP + 11;
 bool autostart();
 void setAutostart(bool on);
 void sendKey(WORD key); // together with the Windows key; 0 for that key alone

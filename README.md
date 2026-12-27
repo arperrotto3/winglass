@@ -2,7 +2,7 @@
 
 A glass taskbar for Windows 11 with smooth, spring-driven animations. One small program, nothing to install.
 
-**State: 0.5, early.** By default it sits just above the normal taskbar and changes nothing.
+**State: 0.6, early.** By default it sits just above the normal taskbar and changes nothing.
 
 ## What it does
 
@@ -13,7 +13,7 @@ A glass taskbar for Windows 11 with smooth, spring-driven animations. One small 
 - Drag icons to reorder them; the order is remembered
 - Scroll on the bar to change the volume
 - A glass Start menu with search, also for files in your own folders
-- Quick settings: volume, sound output, Wi-Fi and Bluetooth, and the brightness of monitors that allow it
+- Quick settings: volume, sound output, Wi-Fi networks and Bluetooth devices to connect and disconnect, and the brightness of monitors that allow it
 - Alt+Tab with live pictures of all windows; full-screen games keep the one of Windows
 - Updates itself with one click
 - An Apps button with a large panel of everything installed: search, groups, suggestions

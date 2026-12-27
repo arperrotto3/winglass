@@ -4,7 +4,7 @@
 #include "sense.h"
 #include <dwrite.h>
 
-const float BAR_H = 56, PAD = 8, CELL = 48, ICON = 30, CLOCK_W = 86, GAUGE = 42, TRAYW = 30;
+const float BAR_H = 56, PAD = 8, CELL = 48, ICON = 32, CLOCK_W = 86, GAUGE = 42, TRAYW = 30;
 
 struct Gauge {
     std::wstring label, text;
@@ -17,15 +17,15 @@ struct Scene {
     std::vector<Gauge> gauges; // those of the PC first, then Claude
     std::vector<Kept> tray;
     bool chevron = false, update = false, appsButton = true;
-    Spring start{1, 420, 26}, startPress{0, 700, 34};
-    Spring grid{1, 420, 26}, gridPress{0, 700, 34};
-    Spring quick{1, 420, 26}, quickPress{0, 700, 34};
+    Spring start{1, 620, 33}, startPress{0, 1500, 62};
+    Spring grid{1, 620, 33}, gridPress{0, 1500, 62};
+    Spring quick{1, 620, 33}, quickPress{0, 1500, 62};
     Spring width{0, 300, 30};
     Spring tileX{0, 520, 40}, tileW{42, 520, 40}, tileA{0, 300, 30}; // the soft light behind what is pointed at
     Spring glow{0, 160, 24};                // the reflection that follows the pointer
     Spring volume{0, 420, 36}, volumeA{0, 300, 30};
     bool muted = false;
-    float mouseX = -1, magnify = .32f;
+    float mouseX = -1, magnify = .3f;
     bool inside = false;
     int pressed = -1000;
     HWND front = nullptr;
@@ -57,5 +57,6 @@ struct Painter {
     Spring r{1, 60, 16}, g{1, 60, 16}, b{1, 60, 16}; // the accent; it fades when the wallpaper changes
     HRESULT init();
     void pane(ID2D1RenderTarget* rt, float w, float h); // a sheet of glass: light from above, bright rim
+    static void picture(ID2D1RenderTarget* rt, ID2D1Bitmap* b, D2D1_RECT_F r, float alpha); // in the best quality there is
     void draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now);
 };
