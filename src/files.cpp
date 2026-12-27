@@ -6,7 +6,7 @@
 #include <thread>
 
 namespace {
-struct Entry { std::wstring name, small; unsigned dir; ULONGLONG when; };
+struct Entry { std::wstring name, plain; unsigned dir; ULONGLONG when; };
 struct List { std::vector<std::wstring> dirs; std::vector<Entry> files; };
 std::mutex lock;
 std::shared_ptr<List> list;
@@ -76,9 +76,9 @@ std::vector<FileHit> findFiles(const std::wstring& q, size_t most) {
     struct Hit { int rank; const Entry* e; };
     std::vector<Hit> hits;
     for (auto& e : l->files) {
-        size_t at = e.small.find(q);
+        size_t at = e.plain.find(q);
         if (at == std::wstring::npos) continue;
-        hits.push_back({at == 0 ? 2 : iswalnum(e.small[at - 1]) ? 0 : 1, &e});
+        hits.push_back({at == 0 ? 2 : iswalnum(e.plain[at - 1]) ? 0 : 1, &e});
     }
     size_t n = std::min(most, hits.size());
     // Better matches first, and of equal ones what was changed last.
