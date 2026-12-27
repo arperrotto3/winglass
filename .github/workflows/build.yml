@@ -42,4 +42,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: winglass
-      - run: gh release create "$TAG" winglass.exe --verify-tag --title "WinGlass ${TAG#v}" --generate-notes
+      # The release may be there already, made by hand on the website together with its tag.
+      - run: gh release view "$TAG" || gh release create "$TAG" --verify-tag --title "WinGlass ${TAG#v}" --generate-notes
+      - run: gh release upload "$TAG" winglass.exe
