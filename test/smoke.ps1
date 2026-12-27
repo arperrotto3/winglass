@@ -20,6 +20,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string c, uint d);
   public static void Key(byte k, bool down) { keybd_event(k, 0, down ? 0u : 2u, UIntPtr.Zero); }
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   public static void Win() { keybd_event(0x5B, 0, 0, UIntPtr.Zero); keybd_event(0x5B, 0, 2, UIntPtr.Zero); }
   public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
@@ -210,6 +211,21 @@ Check 'letting go changes the window' { (Front) -eq $h2 -and !(Seen $sw) }
 [W]::Key(0x12, $true); [W]::Key(9, $true); [W]::Key(9, $false); Start-Sleep -Milliseconds 500; [W]::Key(0x1B, $true); [W]::Key(0x1B, $false); Start-Sleep -Milliseconds 500; [W]::Key(0x12, $false); Start-Sleep 1
 Check 'Esc stays where it was' ((Front) -eq $h2 -and !(Seen $sw))
 Stop-Process $one, $two; Start-Sleep 1
+
+# --- the Start menu of Windows, if that is wanted
+Stop-Process $app; Start-Sleep 1
+function WindowsStart { $h = [W]::GetForegroundWindow(); $p = 0; [W]::GetWindowThreadProcessId($h, [ref]$p) | Out-Null; (Get-Process -Id $p -ErrorAction SilentlyContinue).ProcessName }
+foreach ($hide in 0, 1) {
+  Setup 'stats=0', 'claude=0', 'tray=0', 'ownStart=0', "replace=$hide"
+  $app = Start-Process $exe -PassThru; Start-Sleep 4
+  $r = Rect (Bar); [W]::Move($r.L + 32, [int](($r.T + $r.B) / 2)); Click; Start-Sleep 3
+  $who = WindowsStart; Write-Host "Start opens: $who (taskbar hidden: $hide)"
+  Check "with ours switched off the button opens the one of Windows ($hide)" ($who -match 'StartMenu|SearchHost|SearchApp|ShellExperience' -and !(Seen (StartMenu)))
+  Keys '{ESC}'; Start-Sleep 1; Stop-Process $app; Start-Sleep 3
+}
+Setup 'stats=0', 'claude=0', 'tray=0'
+$app = Start-Process $exe -PassThru; Start-Sleep 4
+$y = [int](((Rect (Bar)).T + (Rect (Bar)).B) / 2)
 
 # --- settings
 $r = Rect (Bar)

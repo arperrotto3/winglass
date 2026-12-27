@@ -237,12 +237,15 @@ protected:
     void release() override;
 };
 struct SettingsPanel : Panel {
+    std::wstring hint; // what the last click has changed; until the pointer goes elsewhere
+    int hintAt = -1;
     int active = -1;
     std::vector<Spring> knobs;
     void toggle(Bar& from, float centre);
 protected:
     bool moving(float dt) override;
     void paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) override;
+    void moved() override;
     void press() override;
     void drag() override;
     void release() override;

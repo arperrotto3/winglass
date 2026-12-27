@@ -20,6 +20,7 @@ struct Scene {
     Spring start{1, 620, 33}, startPress{0, 1500, 62};
     Spring grid{1, 620, 33}, gridPress{0, 1500, 62};
     Spring quick{1, 620, 33}, quickPress{0, 1500, 62};
+    Spring startLift{0, 380, 20, true}, gridLift{0, 380, 20, true}, quickLift{0, 380, 20, true};
     Spring width{0, 300, 30};
     Spring tileX{0, 520, 40}, tileW{42, 520, 40}, tileA{0, 300, 30}; // the soft light behind what is pointed at
     Spring glow{0, 160, 24};                // the reflection that follows the pointer

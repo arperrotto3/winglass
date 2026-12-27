@@ -10,28 +10,29 @@ struct Row {
     float lo = 0, hi = 1;
     bool* on = nullptr;     // or a switch
     int special = 0;        // 1 glass, 2 start with Windows
+    const wchar_t* says = L""; // what it does, shown below while the pointer is on it
 };
 std::vector<Row> rows() {
     auto& s = app.set;
     return {
-        {L"Glass", nullptr, 0, 1, nullptr, 1},
-        {L"Tint", &s.tint},
-        {L"Size", &s.size, .8f, 1.4f},
-        {L"Bounce", &s.bounce},
-        {L"Hover zoom", &s.magnify, 0, .5f},
-        {L"Colors from wallpaper", nullptr, 0, 1, &s.wallpaper},
-        {L"PC stats", nullptr, 0, 1, &s.stats},
-        {L"Claude usage", nullptr, 0, 1, &s.claude},
-        {L"Apps button", nullptr, 0, 1, &s.appsButton},
-        {L"Tray icons", nullptr, 0, 1, &s.tray},
-        {L"Bar on every screen", nullptr, 0, 1, &s.allScreens},
-        {L"WinGlass Start menu", nullptr, 0, 1, &s.ownStart},
-        {L"WinGlass quick settings", nullptr, 0, 1, &s.ownQuick},
-        {L"WinGlass Alt+Tab", nullptr, 0, 1, &s.altTab},
-        {L"Windows key opens Start", nullptr, 0, 1, &s.winKey},
-        {L"Hide the Windows taskbar", nullptr, 0, 1, &s.replace},
-        {L"Start with Windows", nullptr, 0, 1, nullptr, 2},
-        {L"Look for updates", nullptr, 0, 1, &s.updates},
+        {L"Glass", nullptr, 0, 1, nullptr, 1, L"How the blur behind the bar looks"},
+        {L"Tint", &s.tint, 0, 1, nullptr, 0, L"How much color covers the glass"},
+        {L"Size", &s.size, .8f, 1.4f, nullptr, 0, L"The size of the whole bar"},
+        {L"Bounce", &s.bounce, 0, 1, nullptr, 0, L"How far icons spring up when you point at them"},
+        {L"Hover zoom", &s.magnify, 0, .5f, nullptr, 0, L"How much icons grow when you point at them. All the way left: not at all"},
+        {L"Colors from wallpaper", nullptr, 0, 1, &s.wallpaper, 0, L"Glass and highlights take the colors of your wallpaper"},
+        {L"PC stats", nullptr, 0, 1, &s.stats, 0, L"Processor, memory, graphics card and its temperature on the bar"},
+        {L"Claude usage", nullptr, 0, 1, &s.claude, 0, L"Your Claude limits, from the Claude desktop app"},
+        {L"Apps button", nullptr, 0, 1, &s.appsButton, 0, L"The magnifying glass next to Start"},
+        {L"Tray icons", nullptr, 0, 1, &s.tray, 0, L"The arrow with the icons of background apps"},
+        {L"Bar on every screen", nullptr, 0, 1, &s.allScreens, 0, L"Off: only on your main screen"},
+        {L"WinGlass Start menu", nullptr, 0, 1, &s.ownStart, 0, L"What the Start button opens. Off: the Start menu of Windows"},
+        {L"WinGlass quick settings", nullptr, 0, 1, &s.ownQuick, 0, L"What the sliders button opens. Off: the quick settings of Windows"},
+        {L"WinGlass Alt+Tab", nullptr, 0, 1, &s.altTab, 0, L"Off: the Alt+Tab of Windows"},
+        {L"Windows key opens WinGlass Start", nullptr, 0, 1, &s.winKey, 0, L"The Windows key opens the WinGlass Start menu instead of the one of Windows"},
+        {L"Hide the Windows taskbar", nullptr, 0, 1, &s.replace, 0, L"WinGlass takes its place. It comes back when you quit"},
+        {L"Start with Windows", nullptr, 0, 1, nullptr, 2, L"WinGlass starts when you sign in"},
+        {L"Look for updates", nullptr, 0, 1, &s.updates, 0, L"Once a day, on GitHub. Nothing is installed without a click"},
     };
 }
 const float RH = 36, TOP = 58, SIDE = 20, TRACK = 190, WIDE = 600;
@@ -56,7 +57,7 @@ void SettingsPanel::toggle(Bar& from, float centre) {
     if (want) return close();
     app.closePanels(this);
     W = WIDE;
-    H = spot((int)rows().size() - 1).bottom + 14;
+    H = spot((int)rows().size() - 1).bottom + 44;
     knobs.clear();
     active = -1;
     open(from, centre);
@@ -88,7 +89,10 @@ void SettingsPanel::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float
     else if (in(ub, mx, my)) dc->FillRoundedRectangle(RoundedRect(ub, 8, 8), white(.12f));
     dc->DrawText(t.c_str(), (UINT32)t.size(), p.label.p, ub, white(.85f), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     auto all = rows();
-    int over = spotAt(mx, my, (int)all.size());
+    int over = active >= 0 ? active : spotAt(mx, my, (int)all.size());
+    std::wstring says = !hint.empty() ? hint : over >= 0 ? all[over].says : L"Point at a setting to see what it does";
+    dc->FillRectangle(RectF(0, H - 38, W, H - 37), white(.1f));
+    dc->DrawText(says.c_str(), (UINT32)says.size(), p.label.p, RectF(8, H - 36, W - 8, H - 4), white(over >= 0 || !hint.empty() ? .92f : .5f), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     for (size_t i = 0; i < all.size() && i < knobs.size(); i++) {
         auto& r = all[i];
         auto s = spot((int)i);
@@ -124,6 +128,7 @@ void SettingsPanel::press() {
 }
 void SettingsPanel::drag() {
     if (active < 0) return;
+    hint.clear();
     auto r = rows()[active];
     *r.value = r.lo + (r.hi - r.lo) * std::clamp((mx - (W - SIDE - TRACK)) / TRACK, 0.f, 1.f);
     if (r.value == &app.set.size) app.size.to = app.set.size, app.dirty = true;
@@ -153,9 +158,24 @@ void SettingsPanel::release() {
         } else if (r.on) {
             if (r.on == &app.set.replace) app.setReplace(!*r.on);
             else *r.on = !*r.on;
+            // The Windows key can only open our menu if there is one. The two switches move together.
+            auto& s = app.set;
+            if (r.on == &s.ownStart) {
+                if (!s.ownStart) s.winKey = false;
+                hint = s.ownStart ? L"The Start button now opens the WinGlass Start menu" : L"The Start button now opens the Start menu of Windows. Try it";
+            }
+            if (r.on == &s.winKey) {
+                if (s.winKey) s.ownStart = true;
+                hint = s.winKey ? L"Press the Windows key to try it" : L"The Windows key opens the Start menu of Windows again";
+            }
             if (r.on == &app.set.allScreens) app.rebuild = true;
         }
     }
     app.apply();
     app.set.save();
+}
+void SettingsPanel::moved() {
+    int i = spotAt(mx, my, (int)rows().size());
+    if (i != hintAt) hint.clear();
+    hintAt = i;
 }

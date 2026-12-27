@@ -63,9 +63,12 @@ void Scene::aim() {
         float d = std::fabs(mouseX - x) / (CELL * 1.6f);
         return d >= 1 ? 1.f : 1 + magnify * (0.5f + 0.5f * std::cos(3.14159f * d));
     };
+    // The nearer the pointer, the higher. Without any zoom they still nod a little.
+    auto rise = [&](float zoom) { return inside && zoom > 1.001f ? 5 * (zoom - 1) / std::max(.05f, magnify) : 0.f; };
     for (size_t i = 0; i < apps.size(); i++) {
         App& a = apps[i];
         a.zoom.to = drag.empty() ? near_(a.x) : a.key == drag ? 1 + magnify * .7f : 1.f;
+        a.lift.to = rise(a.zoom.to);
         a.press.to = pressed == (int)i ? 1.f : 0.f;
         bool front_ = std::find(a.windows.begin(), a.windows.end(), front) != a.windows.end();
         a.mark.to = a.windows.empty() ? 0.f : front_ ? 18.f : a.windows.size() > 1 ? 9.f : 5.f;
@@ -76,6 +79,7 @@ void Scene::aim() {
     gridPress.to = pressed == APPS;
     quick.to = near_(quickX());
     quickPress.to = pressed == QUICK;
+    startLift.to = rise(start.to), gridLift.to = rise(grid.to), quickLift.to = rise(quick.to);
     float gx, gw;
     float wide = on == CLOCK ? CLOCK_W - 4 : CELL - 6;
     float x = on == START ? startX() : on == QUICK ? quickX() : on == CLOCK ? clockX() : on >= 0 ? apps[on].x : -1;
@@ -94,11 +98,11 @@ void Scene::aim() {
 }
 void Scene::step(float dt) {
     aim();
-    for (Spring* s : {&start, &startPress, &grid, &gridPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA}) s->step(dt);
+    for (Spring* s : {&startLift, &gridLift, &quickLift, &start, &startPress, &grid, &gridPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA}) s->step(dt);
     for (auto& g : gauges) g.level.step(dt);
     float x = appsL();
     for (auto& a : apps) {
-        for (Spring* s : {&a.size, &a.zoom, &a.press, &a.hop, &a.mark, &a.slide, &a.seen}) s->step(dt);
+        for (Spring* s : {&a.size, &a.lift, &a.zoom, &a.press, &a.hop, &a.mark, &a.slide, &a.seen}) s->step(dt);
         float w = CELL * std::max(0.f, a.size.x);
         a.x = x + w / 2;
         x += w;
@@ -127,10 +131,10 @@ void Scene::step(float dt) {
     apps.erase(std::remove_if(apps.begin(), apps.end(), [](const App& a) { return a.gone && a.size.x < 0.01f; }), apps.end());
 }
 bool Scene::still() const {
-    for (const Spring* s : {&start, &startPress, &grid, &gridPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA})
+    for (const Spring* s : {&startLift, &gridLift, &quickLift, &start, &startPress, &grid, &gridPress, &quick, &quickPress, &width, &tileX, &tileW, &tileA, &glow, &volume, &volumeA})
         if (!s->rest()) return false;
     for (auto& g : gauges) if (!g.level.rest()) return false;
-    return std::all_of(apps.begin(), apps.end(), [](const App& a) { return a.size.rest() && a.zoom.rest() && a.press.rest() && a.hop.rest() && a.mark.rest() && a.slide.rest() && a.seen.rest(); });
+    return std::all_of(apps.begin(), apps.end(), [](const App& a) { return a.size.rest() && a.zoom.rest() && a.lift.rest() && a.press.rest() && a.hop.rest() && a.mark.rest() && a.slide.rest() && a.seen.rest(); });
 }
 
 HRESULT Painter::init() {
@@ -211,7 +215,7 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
     // Scaled around the bottom of the icon, so it grows upwards.
     auto place = [&](float x, float zoom, float press, float lift) {
         float k = zoom * (1 - .16f * press);
-        float y = mid - 1.5f - lift + (zoom - 1) * 12; // mostly upwards, a little down, so it stays on the bar
+        float y = mid - 1.5f - lift + (zoom - 1) * 21; // the bounce needs a little room above
         if (std::fabs(k - 1) < .002f && lift == 0) {
             // At rest on whole pixels, or every edge would be blurred.
             float sx = world->_11, sy = world->_22;
@@ -220,18 +224,18 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
         }
         rt->SetTransform(Matrix3x2F::Scale(k, k, Point2F(0, ICON / 2)) * Matrix3x2F::Translation(x, y) * (*world));
     };
-    place(s.startX(), s.start.x, s.startPress.x, 0);
+    place(s.startX(), s.start.x, s.startPress.x, s.startLift.x);
     for (int i = 0; i < 4; i++)
         rt->FillRoundedRectangle(box(i % 2 ? 5.6f : -5.6f, i / 2 ? 5.6f : -5.6f, 9, 9, 3), white(i == 0 ? 1.f : .86f));
 
     if (s.appsButton) {
         // A magnifier with a few apps in it.
-        place(s.gridX(), s.grid.x, s.gridPress.x, 0);
+        place(s.gridX(), s.grid.x, s.gridPress.x, s.gridLift.x);
         rt->DrawEllipse(Ellipse(Point2F(-2, -2), 9.2f, 9.2f), white(.95f), 2.2f);
         rt->DrawLine(Point2F(5, 5), Point2F(10.5f, 10.5f), white(.95f), 3);
         for (int i = 0; i < 4; i++) rt->FillRoundedRectangle(box(-2 + (i % 2 ? 2.7f : -2.7f), -2 + (i / 2 ? 2.7f : -2.7f), 3.8f, 3.8f, 1.2f), white(i == 0 ? 1.f : .75f));
     }
-    place(s.quickX(), s.quick.x, s.quickPress.x, 0);
+    place(s.quickX(), s.quick.x, s.quickPress.x, s.quickLift.x);
     for (int i = 0; i < 2; i++) {
         float y = i ? 5.f : -5.f, knob = i ? 4.f : -4.f;
         rt->FillRoundedRectangle(box(0, y, 20, 2, 1), white(.55f));
@@ -245,7 +249,7 @@ void Painter::draw(ID2D1RenderTarget* rt, Scene& s, const SYSTEMTIME& now) {
     for (App* at : order) {
         App& a = *at;
         float k = std::max(0.f, a.size.x), ax = a.x + a.slide.x;
-        place(ax, a.zoom.x * k, a.press.x, a.hop.x);
+        place(ax, a.zoom.x * k, a.press.x, a.hop.x + a.lift.x);
         auto r = RectF(-ICON / 2, -ICON / 2, ICON / 2, ICON / 2);
         if (!a.bitmap && a.icon) rt->CreateBitmapFromWicBitmap(a.icon.p, nullptr, a.bitmap.put());
         float alpha = std::min(1.f, k) * std::clamp(a.seen.x, 0.f, 1.f);

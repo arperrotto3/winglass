@@ -20,8 +20,9 @@ struct App {
     Com<ID2D1Bitmap> bitmap; // on the graphics card
     Spring size{0, 260, 24};   // 0 absent, 1 there
     Spring zoom{1, 620, 33};   // grows under the pointer
+    Spring lift{0, 380, 20, true}; // and rises a little, with a bounce
     Spring press{0, 1500, 62};  // sinks when pressed
-    Spring hop{0, 260, 13};    // jumps when started
+    Spring hop{0, 260, 13, true};    // jumps when started
     Spring mark{0, 900, 48};   // the little line below
     Spring slide{0, 420, 32};  // how far it still is from its place
     float x = 0;               // centre, set by the layout
