@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(winglass VERSION 0.6.0 LANGUAGES CXX RC)
+project(winglass VERSION 0.6.1 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+configure_file(res/app.rc.in ${CMAKE_BINARY_DIR}/app.rc @ONLY)
 add_executable(winglass WIN32 src/main.cpp src/apps.cpp src/bar.cpp src/files.cpp src/gfx.cpp src/keys.cpp src/paint.cpp src/panel.cpp
-  src/preview.cpp src/quick.cpp src/radios.cpp src/sense.cpp src/settings.cpp src/start.cpp src/switcher.cpp src/taskbar.cpp src/tray.cpp src/traypanel.cpp src/update.cpp src/volume.cpp src/wifi.cpp src/wallpaper.cpp res/app.rc)
+  src/preview.cpp src/quick.cpp src/radios.cpp src/sense.cpp src/settings.cpp src/start.cpp src/switcher.cpp src/taskbar.cpp src/tray.cpp src/traypanel.cpp src/update.cpp src/volume.cpp src/wifi.cpp src/wallpaper.cpp ${CMAKE_BINARY_DIR}/app.rc)
 target_compile_definitions(winglass PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS WINGLASS_VERSION="${PROJECT_VERSION}")
 target_link_libraries(winglass PRIVATE bcrypt d2d1 d3d11 dcomp dwmapi dwrite dxgi dxva2 ole32 pdh powrprof propsys shell32 shlwapi user32 uuid windowscodecs winhttp wlanapi)
 if(MSVC)
