@@ -55,6 +55,7 @@ bool Bar::step(float dt) {
 void Bar::draw(bool wait) {
     dirty = false;
     if (!surface.target) return;
+    app.frames++;
     SYSTEMTIME now;
     GetLocalTime(&now);
     app.gfx.begin(surface, scale);

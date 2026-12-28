@@ -333,6 +333,8 @@ static LRESULT CALLBACK hostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == TICK) {
             if (app.set.replace) hideTaskbar(); // Explorer shows it again now and then
+            static bool test = GetEnvironmentVariableW(L"WINGLASS_TEST", nullptr, 0) != 0;
+            if (test) writeInt(L"frames", (int)app.frames);
             if (app.quick.want) app.quick.update();
             if (app.switcher.ready && GetAsyncKeyState(VK_MENU) >= 0) {
                 // Alt was let go where nobody could see it, on the lock screen for example.

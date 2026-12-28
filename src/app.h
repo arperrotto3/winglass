@@ -271,6 +271,7 @@ struct Shared {
     std::vector<std::wstring> kept;   // the ones that stay on the bar
     SettingsPanel settings;
     bool dirty = true, rebuild = false, dockAgain = false;
+    unsigned frames = 0; // drawn so far; for the tests
     Spring size{1, 260, 34};
     void style();             // glass and colours of every window
     void apply();             // after a setting has changed

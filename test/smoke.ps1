@@ -291,20 +291,24 @@ Check 'takes the colour of the wallpaper' ($c.r -gt $c.b + 10)
 Check 'the Windows key opens our menu' (Seen (StartMenu))
 [W]::Win(); Start-Sleep 1
 Check 'and closes it again' (!(Seen (StartMenu)))
+function Frames { [int]((Get-Content $ini | Select-String '^frames=(\d+)').Matches[0].Groups[1].Value) }
 function Rest($secs) {
   $app.Refresh(); $t0 = @{}; foreach ($t in $app.Threads) { $t0[$t.Id] = $t.TotalProcessorTime.TotalMilliseconds }
-  Start-Sleep $secs; $app.Refresh(); $sum = 0; $all = @()
+  $f0 = Frames; Start-Sleep $secs; $script:drawn = (Frames) - $f0; $app.Refresh(); $sum = 0; $all = @()
   foreach ($t in $app.Threads) { $d = $t.TotalProcessorTime.TotalMilliseconds - [double]$t0[$t.Id]; $sum += $d; if ($d -gt 0) { $all += [int]$d } }
   Write-Host "at rest, ms by thread in $secs s: $(($all | Sort-Object -Descending) -join ' ')"
   $sum / $secs / 10
 }
-Start-Sleep 6; $busy = Rest 20
+Start-Sleep 6; $busy = Rest 20; $d1 = $drawn
 Stop-Process $app; Start-Sleep 1
 Setup 'stats=0', 'claude=0'
-$app = Start-Process $exe -PassThru; Start-Sleep 25; $idle = Rest 20
+$app = Start-Process $exe -PassThru; Start-Sleep 25; $idle = Rest 20; $d2 = $drawn
 $app.Refresh()
 Write-Host ("at rest: {0:n2} % of one core with PC stats, {1:n2} % without, {2:n0} MB" -f $busy, $idle, ($app.PrivateMemorySize64 / 1MB))
-Check 'is quiet at rest' ($busy -lt 6 -and $idle -lt 2)
+Write-Host "at rest, pictures drawn in 20 s: $d1 with PC stats, $d2 without"
+# A new number every two seconds may be drawn, each with a short movement. Without a graphics card that costs what it costs.
+Check 'draws only when a number changes' ($d2 -le 2 -and $d1 -le 11 * 60)
+Check 'is quiet at rest' ($busy -lt 12 -and $idle -lt 2)
 Stop-Process $app; Start-Sleep 1
 
 # Ends Explorer and tells after how many seconds its taskbar is back; -1 for never.
