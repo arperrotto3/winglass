@@ -13,6 +13,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release
+      - name: Microsoft Defender
+        shell: pwsh
+        timeout-minutes: 6
+        continue-on-error: true
+        run: |
+          $e = "$PWD\build\Release\winglass.exe"
+          Compress-Archive $e "$env:TEMP\winglass.zip" -Force
+          test/defender.ps1 -files $e, "$env:TEMP\winglass.zip"
       - run: test/stress.ps1 -exe "$PWD\build\Release\winglass.exe" -out "$PWD\stress"
         shell: pwsh
         timeout-minutes: 14
