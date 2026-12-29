@@ -12,7 +12,7 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "CompanyName", "arperrotto3"
-      VALUE "FileDescription", "WinGlass - a glass taskbar for Windows 11"
+      VALUE "FileDescription", "WinGlass - an app launcher for Windows 11"
       VALUE "FileVersion", "@PROJECT_VERSION@"
       VALUE "InternalName", "winglass"
       VALUE "OriginalFilename", "winglass.exe"

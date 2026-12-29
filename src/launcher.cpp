@@ -1,11 +1,9 @@
-// The Start menu: every installed program, a search, and the power buttons.
+// The launcher: every installed program in groups, and a search for programs and files.
 #include "app.h"
 #include "files.h"
 #include <algorithm>
-#include <map>
 #include <atomic>
 #include <mutex>
-#include <powrprof.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <thread>
@@ -13,18 +11,18 @@ using namespace D2D1;
 
 static const PROPERTYKEY TARGET = {{0xB9B4B3FC, 0x2B51, 0x4A42, {0xB5, 0xD8, 0x32, 0x41, 0x46, 0xAF, 0xCF, 0x25}}, 2};
 static const GUID ENUM_ITEMS = {0x94f60519, 0x2850, 0x4924, {0xaa, 0x5a, 0xd1, 0x5e, 0x84, 0x86, 0x80, 0x39}};
-static const float SIDE = 18, HEAD = 28;
+static const float SIDE = 22, HEAD = 30, top = 122, foot = 14, cw = 108, ch = 108, half = 27;
+static const int cols = 7;
 static const wchar_t* KINDS[] = {L"All", L"Games", L"Work", L"Create", L"Social", L"Developer", L"Utilities"};
 static const int KINDN = 7;
-static const wchar_t* POWER[] = {L"Settings", L"Lock", L"Sleep", L"Restart", L"Shut down"};
 
 static std::mutex lock;
-static std::vector<std::shared_ptr<StartItem>> found;
+static Items found;
 static bool busy;
 
 // Pictures for the files that were found, one after the other. A new search makes the old one stop.
 static std::atomic<unsigned> round_{0};
-static void picture(std::vector<std::shared_ptr<StartItem>> list) {
+static void picture(Items list) {
     unsigned mine = ++round_;
     if (list.empty()) return;
     std::thread([mine, list] {
@@ -52,11 +50,8 @@ static std::wstring take_(wchar_t* p) {
     CoTaskMemFree(p);
     return s;
 }
-StartMenu::StartMenu(bool large) : big(large), cols(large ? 7 : 6), cw(large ? 106.f : 96.f), ch(large ? 104.f : 88.f), top(large ? 110.f : 74.f), foot(large ? 12.f : 50.f), half(large ? 25.f : 18.f) {
-    centred = large;
-}
 // Windows does not say what a program is for, so this goes by where it lives and what it is called.
-static int kindOf(const StartItem& i) {
+static int kindOf(const Item& i) {
     std::wstring t = lower(i.name) + L"|" + i.key + L"|" + i.id;
     auto any = [&](std::initializer_list<const wchar_t*> words) { return std::any_of(words.begin(), words.end(), [&](const wchar_t* w) { return t.find(w) != std::wstring::npos; }); };
     if (any({L"steamapps", L"steam://", L"\\epic games\\", L"epicgames", L"riot games", L"battlestate", L"battle.net", L"ubisoft", L"ea games", L"rockstar", L"xbox", L"gog galaxy", L"minecraft", L"iracing", L"\\steam.exe", L"nvidia app"})) return 1;
@@ -67,25 +62,25 @@ static int kindOf(const StartItem& i) {
     if (any({L"office", L"word", L"excel", L"powerpoint", L"outlook", L"onenote", L"notion", L"acrobat", L"chrome", L"edge", L"firefox", L"claude", L"chatgpt", L"drive", L"calendar", L"mail"})) return 2;
     return 0;
 }
-void StartMenu::scan() {
+void Launcher::scan() {
     scanned = GetTickCount64();
     {
         std::lock_guard<std::mutex> g(lock);
         if (busy) return;
         busy = true;
     }
-    std::vector<std::shared_ptr<StartItem>> old = all;
+    Items old = all;
     std::thread([old] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
-            std::vector<std::shared_ptr<StartItem>> list;
+            Items list;
             Com<IShellItem> folder;
             Com<IEnumShellItems> e;
             if (SUCCEEDED(SHCreateItemFromParsingName(L"shell:AppsFolder", nullptr, __uuidof(IShellItem), folder.pv())) &&
                 SUCCEEDED(folder->BindToHandler(nullptr, ENUM_ITEMS, __uuidof(IEnumShellItems), e.pv()))) {
                 Com<IShellItem> i;
                 while (e->Next(1, i.put(), nullptr) == S_OK) {
-                    auto n = std::make_shared<StartItem>();
+                    auto n = std::make_shared<Item>();
                     wchar_t* t = nullptr;
                     if (SUCCEEDED(i->GetDisplayName(SIGDN_NORMALDISPLAY, &t))) n->name = take_(t);
                     if (SUCCEEDED(i->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &t))) n->id = take_(t);
@@ -136,7 +131,7 @@ void StartMenu::scan() {
         busy = false;
     }).detach();
 }
-void StartMenu::take() {
+void Launcher::take() {
     {
         std::lock_guard<std::mutex> g(lock);
         all = found;
@@ -157,12 +152,12 @@ static int fits(const std::wstring& name, const std::wstring& q) {
     for (size_t i = 0; i < name.size(); i++) if (name[i] != L' ' && (!i || name[i - 1] == L' ')) first += name[i];
     return first.find(q) == 0 ? 2 : 0;
 }
-void StartMenu::filter() {
+void Launcher::filter() {
     std::wstring q = lower(query);
     while (!q.empty() && q.back() == L' ') q.pop_back();
     shown.clear();
     parts.clear();
-    auto part = [&](const wchar_t* title, std::vector<std::shared_ptr<StartItem>>& items) {
+    auto part = [&](const wchar_t* title, Items& items) {
         if (items.empty()) return;
         Part p{title, (int)shown.size(), (int)items.size(), 0, title ? HEAD : 0};
         if (!parts.empty()) {
@@ -174,17 +169,17 @@ void StartMenu::filter() {
         parts.push_back(p);
         shown.insert(shown.end(), items.begin(), items.end());
     };
-    std::vector<std::shared_ptr<StartItem>> list, best, files;
+    Items list, best, files;
     for (auto& i : all) if ((!kind || i->kind == kind) && (q.empty() || fits(lower(i->name), q))) list.push_back(i);
     if (!q.empty()) {
         std::stable_sort(list.begin(), list.end(), [&](auto& a, auto& b) { return fits(lower(a->name), q) > fits(lower(b->name), q); });
-        if (!kind) {
+        if (!kind && app.set.files) {
             for (auto& h : findFiles(q, cols * 2)) {
                 // Whoever was found a letter ago keeps the picture.
-                std::shared_ptr<StartItem> f;
+                std::shared_ptr<Item> f;
                 for (auto& o : fileItems) if (o->launch == h.path) f = o;
                 if (!f) {
-                    f = std::make_shared<StartItem>();
+                    f = std::make_shared<Item>();
                     f->name = h.name;
                     f->launch = f->key = f->id = h.path;
                     f->kind = -1;
@@ -192,7 +187,7 @@ void StartMenu::filter() {
                 files.push_back(f);
             }
             fileItems = files;
-            std::vector<std::shared_ptr<StartItem>> bare;
+            Items bare;
             {
                 std::lock_guard<std::mutex> g(lock);
                 for (auto& f : files) if (!f->icon) bare.push_back(f);
@@ -201,76 +196,89 @@ void StartMenu::filter() {
         }
         part(files.empty() ? nullptr : L"Apps", list);
         part(L"Files", files);
-    } else if (big && !kind) {
-        // First what is used most, then what is pinned.
-        for (int turn = 0; turn < 2; turn++)
-            for (auto& i : all)
-                if ((int)best.size() < cols && (turn ? isPinned(i->key, i->id) : i->used > 0) && std::find(best.begin(), best.end(), i) == best.end()) best.push_back(i);
-        part(L"Suggestions", best);
+    } else {
+        auto byName = [](auto& a, auto& b) { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a->name.c_str(), -1, b->name.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN; };
+        if (!kind) {
+            // What the user has pinned, in that order, and then what is used most.
+            Items own;
+            for (auto& p : pins)
+                for (auto& i : all)
+                    if ((i->key == p.key || (!p.id.empty() && i->id == p.id)) && std::find(own.begin(), own.end(), i) == own.end()) { own.push_back(i); break; }
+            for (auto& i : all) if ((int)best.size() < cols && i->used > 0 && std::find(own.begin(), own.end(), i) == own.end()) best.push_back(i);
+            part(L"Pinned", own);
+            part(L"Suggestions", best);
+        }
+        std::stable_sort(list.begin(), list.end(), byName);
+        part(parts.empty() ? nullptr : L"All apps", list);
     }
-    if (q.empty()) {
-        if (big) std::stable_sort(list.begin(), list.end(), [](auto& a, auto& b) { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a->name.c_str(), -1, b->name.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN; });
-        part(best.empty() ? nullptr : L"All apps", list);
-    }
+    for (auto& i : shown) i->open = i->kind >= 0 && openOne(*i);
     selected = std::clamp(selected, 0, std::max(0, (int)shown.size() - 1));
     scroll.to = std::clamp(scroll.to, 0.f, most());
     dirty = true;
 }
-void StartMenu::where(int i, int& row, int& col) const {
+void Launcher::where(int i, int& row, int& col) const {
     row = col = 0;
     for (auto& p : parts) if (i >= p.first) row = p.row + (i - p.first) / cols, col = (i - p.first) % cols;
 }
-int StartMenu::index(int row, int col) const {
+int Launcher::index(int row, int col) const {
     int i = 0;
     for (auto& p : parts) if (row >= p.row) i = p.first + std::min((row - p.row) * cols + col, p.count - 1);
     return i;
 }
-float StartMenu::rowY(int row) const {
+float Launcher::rowY(int row) const {
     float y = 0;
     for (auto& p : parts) if (row >= p.row) y = p.y + (row - p.row) * ch;
     return y;
 }
-D2D1_RECT_F StartMenu::chip(int i) const {
-    float w = (W - SIDE * 2) / KINDN;
-    return RectF(SIDE + i * w + 2, 65, SIDE + (i + 1) * w - 2, 94);
+const Open* Launcher::openOne(const Item& i) const {
+    for (auto& o : windows) if (!o.id.empty() && o.id == i.id) return &o;
+    for (auto& o : windows) {
+        if (o.key != i.key) continue;
+        // One program can be behind several entries, such as the web apps of a browser. Then nobody knows whose window it is.
+        bool alone = std::none_of(all.begin(), all.end(), [&](auto& x) { return x->key == i.key && x->id != i.id; });
+        return alone ? &o : nullptr;
+    }
+    return nullptr;
 }
-void StartMenu::toggle(Bar& from) {
-    if (want) return close();
-    app.closePanels(this);
+D2D1_RECT_F Launcher::chip(int i) const {
+    float w = (W - SIDE * 2) / KINDN;
+    return RectF(SIDE + i * w + 2, 76, SIDE + (i + 1) * w - 2, 106);
+}
+D2D1_RECT_F Launcher::gear() const { return RectF(W - SIDE - 44, 18, W - SIDE, 62); }
+void Launcher::toggle() {
+    if (want) return close(true);
+    app.settings.close();
+    if (app.set.wallpaper && wallpaperChanged()) app.palette = wallpaperColours(app.wic.p), app.style();
+    windows = openWindows();
     query.clear();
-    kind = 0;
-    selected = 0;
-    sure = -1;
+    kind = selected = 0;
+    pressed = -1;
     scroll.jump(0);
-    filter();
     W = cols * cw + SIDE * 2;
-    H = big ? 640 : top + ch * 5 + foot + 6;
-    open(from, big ? (from.area.right - from.area.left) / from.scale / 2 : from.centreOf(W / 2 - 4));
-    readFiles(app.host, WM_FOUND);
+    H = 680;
+    filter();
+    Panel::open(app.set.size);
+    if (app.set.files) readFiles(app.host, WM_FOUND);
     if (GetTickCount64() - scanned > 60000) scan(); // something may have been installed
 }
-D2D1_RECT_F StartMenu::cell(int i) const {
+D2D1_RECT_F Launcher::cell(int i) const {
     int row, col;
     where(i, row, col);
     float x = SIDE + col * cw, y = top + rowY(row) - scroll.x;
     return RectF(x, y, x + cw, y + ch);
 }
-D2D1_RECT_F StartMenu::power(int i) const {
-    float w = 84, x = i ? W - SIDE - (5 - i) * w : SIDE;
-    return RectF(x, H - foot + 9, x + w - 4, H - 11);
-}
-float StartMenu::most() const { 
+float Launcher::most() const { 
     if (shown.empty()) return 0;
     int row, col;
     where((int)shown.size() - 1, row, col);
     return std::max(0.f, rowY(row) + ch - (H - top - foot));
 }
-int StartMenu::at(float x, float y) const {
+int Launcher::at(float x, float y) const {
     if (y < top || y > H - foot) return -1;
     for (int i = 0; i < (int)shown.size(); i++) if (in(cell(i), x, y)) return i;
     return -1;
 }
-void StartMenu::show(int i) {
+void Launcher::show(int i) {
     if (shown.empty()) return;
     selected = std::clamp(i, 0, (int)shown.size() - 1);
     int row, col;
@@ -280,15 +288,17 @@ void StartMenu::show(int i) {
     scroll.to = std::clamp(scroll.to, std::min(y, rowY(row) + ch - room), y);
     scroll.to = std::clamp(scroll.to, 0.f, most());
 }
-void StartMenu::run(int i) {
+// `anew`: start it even if it is open already.
+void Launcher::run(int i, bool anew) {
     if (i >= 0 && i < (int)shown.size()) {
         auto& n = *shown[i];
         if (n.kind >= 0) {
             n.used++;
             WritePrivateProfileStringW(L"used", n.id.c_str(), std::to_wstring(n.used).c_str(), dataFile(L"winglass.ini").c_str());
         }
-        ::start(n.launch);
-        for (auto& b : app.bars) for (auto& a : b->scene.apps) if (a.key == n.key || a.id == n.id) a.hop.v = 190, b->dirty = true;
+        const Open* o = n.kind >= 0 && app.set.switchTo && !anew ? openOne(n) : nullptr;
+        if (o && IsWindow(o->window)) bring(*o);
+        else ::start(n.launch);
         close();
     } else if (shown.empty() && !query.empty()) {
         std::wstring q;
@@ -304,7 +314,7 @@ void StartMenu::run(int i) {
         close();
     }
 }
-bool StartMenu::moving(float dt) {
+bool Launcher::moving(float dt) {
     if (!shown.empty()) {
         int row, col;
         where(selected, row, col);
@@ -315,29 +325,38 @@ bool StartMenu::moving(float dt) {
     scroll.step(dt), selX.step(dt), selY.step(dt);
     return !scroll.rest() || !selX.rest() || !selY.rest();
 }
-void StartMenu::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) {
+void Launcher::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) {
     auto& p = app.paint;
     auto white = [&](float o) { b->SetColor(ColorF(1.f, 1.f, 1.f, o * k)); return b; };
     auto text = [&](const std::wstring& t, IDWriteTextFormat* f, D2D1_RECT_F r, float o) { dc->DrawText(t.c_str(), (UINT32)t.size(), f, r, white(o), D2D1_DRAW_TEXT_OPTIONS_CLIP); };
     // The search field.
-    auto f = RoundedRect(RectF(SIDE, 16, W - SIDE, 56), 9, 9);
+    auto f = RoundedRect(RectF(SIDE, 18, W - SIDE - 54, 62), 12, 12);
     dc->FillRoundedRectangle(f, white(.1f));
-    dc->DrawRoundedRectangle(f, white(.16f), 1);
-    dc->DrawEllipse(Ellipse({SIDE + 20, 34}, 5.5f, 5.5f), white(.7f), 1.6f);
-    dc->DrawLine({SIDE + 24, 38}, {SIDE + 28, 42}, white(.7f), 1.6f);
-    auto tr = RectF(SIDE + 40, 16, W - SIDE - 12, 56);
-    text(query.empty() ? L"Search your apps and files" : query, p.title.p, tr, query.empty() ? .5f : 1);
+    dc->DrawRoundedRectangle(f, white(.18f), 1);
+    dc->DrawEllipse(Ellipse({SIDE + 23, 38}, 6.5f, 6.5f), white(.75f), 1.8f);
+    dc->DrawLine({SIDE + 28, 43}, {SIDE + 33, 48}, white(.75f), 1.8f);
+    auto tr = RectF(SIDE + 46, 18, W - SIDE - 66, 62);
+    text(query.empty() ? (app.set.files ? L"Search apps and files" : L"Search apps") : query, p.search.p, tr, query.empty() ? .5f : 1);
     Com<IDWriteTextLayout> l;
     DWRITE_TEXT_METRICS m{};
-    if (SUCCEEDED(p.write->CreateTextLayout(query.c_str(), (UINT32)query.size(), p.title.p, 500, 40, l.put()))) l->GetMetrics(&m);
-    dc->FillRectangle(RectF(tr.left + m.widthIncludingTrailingWhitespace + 1, 27, tr.left + m.widthIncludingTrailingWhitespace + 2.4f, 45), white(.85f));
+    if (SUCCEEDED(p.write->CreateTextLayout(query.c_str(), (UINT32)query.size(), p.search.p, 640, 44, l.put()))) l->GetMetrics(&m);
+    dc->FillRectangle(RectF(tr.left + m.widthIncludingTrailingWhitespace + 1, 29, tr.left + m.widthIncludingTrailingWhitespace + 2.6f, 51), white(.9f));
+    // The way to the settings: three sliders.
+    auto g_ = gear();
+    dc->FillRoundedRectangle(RoundedRect(g_, 12, 12), white(in(g_, mx, my) ? .2f : .1f));
+    dc->DrawRoundedRectangle(RoundedRect(g_, 12, 12), white(.18f), 1);
+    for (int i = 0; i < 3; i++) {
+        float x = (g_.left + g_.right) / 2, y = 32.f + i * 8;
+        dc->DrawLine({x - 9, y}, {x + 9, y}, white(.55f), 1.7f);
+        dc->FillEllipse(Ellipse({x + (i == 1 ? -4.f : 4.f), y}, 2.9f, 2.9f), white(1));
+    }
 
     dc->PushAxisAlignedClip(RectF(0, top - 4, W, H - foot), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     if (shown.empty()) {
         text(all.empty() ? L"Looking for your apps\x2026" : L"Nothing found. Press Enter to search the web.", p.label.p, RectF(0, top, W, top + 120), .75f);
     } else {
         float x = selX.x, y = top + selY.x - scroll.x;
-        dc->FillRoundedRectangle(RoundedRect(RectF(x + 3, y + 2, x + cw - 3, y + ch - 2), 9, 9), white(.15f));
+        dc->FillRoundedRectangle(RoundedRect(RectF(x + 3, y + 2, x + cw - 3, y + ch - 2), 13, 13), white(.17f));
     }
     for (auto& q : parts) if (q.title) text(q.title, p.title.p, RectF(SIDE + 8, top + q.y - HEAD - scroll.x, W, top + q.y - scroll.x), .6f);
     int over = at(mx, my);
@@ -346,9 +365,9 @@ void StartMenu::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) 
         auto r = cell(i);
         if (r.bottom < top - 4 || r.top > H - foot) continue;
         auto& n = *shown[i];
-        if (i == over && i != selected) dc->FillRoundedRectangle(RoundedRect(RectF(r.left + 3, r.top + 2, r.right - 3, r.bottom - 2), 9, 9), white(.07f));
+        if (i == over && i != selected) dc->FillRoundedRectangle(RoundedRect(RectF(r.left + 3, r.top + 2, r.right - 3, r.bottom - 2), 13, 13), white(.08f));
         if (!n.bitmap && n.icon) dc->CreateBitmapFromWicBitmap(n.icon.p, nullptr, n.bitmap.put());
-        float s = pressed == i ? half * .84f : half, cx = (r.left + r.right) / 2, cy = r.top + half + 14;
+        float s = pressed == i ? half * .84f : half, cx = (r.left + r.right) / 2, cy = r.top + half + 13;
         auto ir = RectF(cx - s, cy - s, cx + s, cy + s);
         if (n.bitmap) dc->DrawBitmap(n.bitmap.p, ir, k, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
         else dc->FillRoundedRectangle(RoundedRect(ir, 8, 8), white(.12f));
@@ -356,60 +375,37 @@ void StartMenu::paint(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* b, float k) 
         Com<IDWriteTextLayout> t;
         if (SUCCEEDED(p.write->CreateTextLayout(n.name.c_str(), (UINT32)n.name.size(), p.title.p, cw - 12, 20, t.put()))) {
             t->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            t->SetFontSize(11.5f, {0, (UINT32)n.name.size()});
-            dc->DrawTextLayout({r.left + 6, r.top + half * 2 + 22}, t.p, white(.93f));
+            t->SetFontSize(12, {0, (UINT32)n.name.size()});
+            // A dot for what is open already.
+            if (n.open) b->SetColor(ColorF(p.accent.r, p.accent.g, p.accent.b, k)), dc->FillEllipse(Ellipse({cx, r.bottom - 8}, 2.2f, 2.2f), b);
+            dc->DrawTextLayout({r.left + 6, r.top + half * 2 + 21}, t.p, white(.93f));
         }
     }
     dc->PopAxisAlignedClip();
-    if (big) {
-        for (int i = 0; i < KINDN; i++) {
-            auto r = chip(i);
-            auto t = RoundedRect(r, 14, 14);
-            if (kind == i) b->SetColor(ColorF(p.r.x, p.g.x, p.b.x, .34f * k)), dc->FillRoundedRectangle(t, b);
-            else dc->FillRoundedRectangle(t, white(in(r, mx, my) ? .14f : .07f));
-            text(KINDS[i], p.label.p, r, kind == i ? 1.f : .8f);
-        }
-        return;
-    }
-    dc->FillRectangle(RectF(0, H - foot, W, H - foot + 1), white(.1f));
-    for (int i = 0; i < 5; i++) {
-        auto r = power(i);
-        bool on = in(r, mx, my);
-        if (sure == i) b->SetColor(ColorF(1.f, .4f, .32f, .55f * k)), dc->FillRoundedRectangle(RoundedRect(r, 7, 7), b);
-        else if (on) dc->FillRoundedRectangle(RoundedRect(r, 7, 7), white(.13f));
-        text(sure == i ? L"Sure?" : POWER[i], p.label.p, r, on ? 1.f : .8f);
+    for (int i = 0; i < KINDN; i++) {
+        auto r = chip(i);
+        auto t = RoundedRect(r, 15, 15);
+        if (kind == i) b->SetColor(ColorF(p.accent.r, p.accent.g, p.accent.b, .36f * k)), dc->FillRoundedRectangle(t, b);
+        else dc->FillRoundedRectangle(t, white(in(r, mx, my) ? .15f : .07f));
+        text(KINDS[i], p.label.p, r, kind == i ? 1.f : .8f);
     }
 }
-void StartMenu::press() {
+void Launcher::press() {
     pressed = at(mx, my);
     if (pressed >= 0) selected = pressed;
 }
-void StartMenu::release() {
+void Launcher::release() {
     int i = at(mx, my), was = pressed;
     pressed = -1;
-    if (i >= 0 && i == was) return run(i);
-    if (big) {
-        for (int n = 0; n < KINDN; n++) if (in(chip(n), mx, my)) kind = n, selected = 0, scroll.to = 0, filter();
-        return;
-    }
-    for (int n = 0; n < 5; n++) {
-        if (!in(power(n), mx, my)) continue;
-        // Whatever ends your work needs a second click.
-        if (n >= 3 && sure != n) {
-            sure = n;
-            SetTimer(app.host, SURE, 3000, nullptr);
-            return;
-        }
-        sure = -1;
+    dirty = true;
+    if (i >= 0 && i == was) return run(i, GetKeyState(VK_SHIFT) < 0);
+    if (in(gear(), mx, my)) {
         close();
-        if (n == 0 && !app.bars.empty()) app.settings.toggle(*app.bars[0], app.bars[0]->centreOf(app.bars[0]->scene.clockX()));
-        else if (n == 1) LockWorkStation();
-        else if (n == 2) std::thread([] { Sleep(400); SetSuspendState(FALSE, FALSE, FALSE); }).detach();
-        else if (n >= 3) ShellExecuteW(nullptr, nullptr, L"shutdown.exe", n == 3 ? L"/r /t 0" : L"/s /t 0", nullptr, SW_HIDE);
-        return;
+        return app.settings.toggle();
     }
+    for (int n = 0; n < KINDN; n++) if (in(chip(n), mx, my)) kind = n, selected = 0, scroll.to = 0, filter();
 }
-void StartMenu::other() {
+void Launcher::other() {
     int i = at(mx, my);
     if (i < 0) return;
     selected = i;
@@ -417,14 +413,15 @@ void StartMenu::other() {
     bool file = n->kind < 0;
     bool on = isPinned(n->key, n->id);
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, L"Open");
+    AppendMenuW(m, MF_STRING, 1, n->open ? L"Switch to it" : L"Open");
+    if (n->open) AppendMenuW(m, MF_STRING, 4, L"Open a new window");
     if (file) AppendMenuW(m, MF_STRING, 3, L"Show in folder");
-    else AppendMenuW(m, MF_STRING, 2, on ? L"Unpin from the bar" : L"Pin to the bar");
+    else AppendMenuW(m, MF_STRING, 2, on ? L"Unpin" : L"Pin to the top");
     POINT p;
     GetCursorPos(&p);
     int r = TrackPopupMenu(m, TPM_RETURNCMD, p.x, p.y, 0, hwnd, nullptr);
     DestroyMenu(m);
-    if (r == 1) run(i);
+    if (r == 1 || r == 4) return run(i, r == 4);
     if (r == 3) {
         ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + n->launch + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
         close();
@@ -433,18 +430,17 @@ void StartMenu::other() {
     if (on) pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const Pin& q) { return q.key == n->key || q.id == n->id; }), pins.end());
     else pins.push_back({n->key, n->id, n->name, n->launch});
     savePins();
-    app.refresh();
-    if (big) filter();
+    filter();
 }
-void StartMenu::wheel(float n) { scroll.to = std::clamp(scroll.to - n * ch, 0.f, most()); }
-void StartMenu::key(WPARAM k) {
+void Launcher::wheel(float n) { scroll.to = std::clamp(scroll.to - n * ch, 0.f, most()); }
+void Launcher::key(WPARAM k) {
     switch (k) {
     case VK_ESCAPE:
-        if (query.empty()) return close();
+        if (query.empty()) return close(true);
         query.clear();
         filter();
         return show(0);
-    case VK_RETURN: return run(shown.empty() ? -1 : selected);
+    case VK_RETURN: return run(shown.empty() ? -1 : selected, GetKeyState(VK_SHIFT) < 0);
     case VK_LEFT: return show(selected - 1);
     case VK_RIGHT: return show(selected + 1);
     case VK_UP:
@@ -455,14 +451,13 @@ void StartMenu::key(WPARAM k) {
         return row ? show(index(row - 1, col)) : void();
     }
     case VK_TAB:
-        if (!big) return;
         kind = (kind + (GetKeyState(VK_SHIFT) < 0 ? KINDN - 1 : 1)) % KINDN;
         selected = 0;
         scroll.to = 0;
         return filter();
     }
 }
-void StartMenu::type(wchar_t c) {
+void Launcher::type(wchar_t c) {
     if (c == 8) { if (!query.empty()) query.pop_back(); }
     else if (c >= 32 && query.size() < 80) query += c;
     else return;

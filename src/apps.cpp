@@ -2,11 +2,7 @@
 #include <algorithm>
 #include <appmodel.h>
 #include <cstdio>
-#include <condition_variable>
-#include <deque>
-#include <functional>
 #include <map>
-#include <mutex>
 #include <thread>
 #include <dwmapi.h>
 #include <propkey.h>
@@ -124,78 +120,6 @@ Com<IWICBitmap> loadIcon(IWICImagingFactory* wic, const std::wstring& what) {
     return out;
 }
 
-// ---- things that take a moment happen elsewhere, in the order they were asked for
-
-namespace {
-struct Work {
-    std::mutex lock;
-    std::condition_variable wake;
-    std::deque<std::function<void()>> jobs;
-    bool started = false;
-    void add(std::function<void()> f) {
-        std::lock_guard<std::mutex> g(lock);
-        jobs.push_back(std::move(f));
-        wake.notify_one();
-        if (started) return;
-        started = true;
-        std::thread([this] {
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-            for (;;) {
-                std::function<void()> f;
-                {
-                    std::unique_lock<std::mutex> g(lock);
-                    wake.wait(g, [this] { return !jobs.empty(); });
-                    f = std::move(jobs.front());
-                    jobs.pop_front();
-                }
-                f();
-            }
-        }).detach();
-    }
-};
-Work &pictures = *new Work, &windows_ = *new Work;
-struct Known { Com<IWICBitmap> icon; bool done = false; };
-std::mutex iconLock;
-std::map<std::wstring, Known>& loaded = *new std::map<std::wstring, Known>;
-HWND iconTell;
-UINT iconMessage;
-}
-void tellIcons(HWND who, UINT message) { iconTell = who, iconMessage = message; }
-IconState iconOf(const std::wstring& what, const std::wstring& before, Com<IWICBitmap>& out) {
-    std::lock_guard<std::mutex> g(iconLock);
-    auto it = loaded.find(what);
-    if (it != loaded.end()) {
-        out = it->second.icon;
-        return !it->second.done ? IconState::Coming : out ? IconState::There : IconState::None;
-    }
-    loaded[what];
-    pictures.add([what, before] {
-        static Com<IWICImagingFactory>& wic = *new Com<IWICImagingFactory>;
-        if (!wic) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), wic.pv());
-        Com<IWICBitmap> b;
-        if (wic && !before.empty()) b = loadIcon(wic.p, before);
-        if (wic && !b) b = loadIcon(wic.p, what);
-        {
-            std::lock_guard<std::mutex> g(iconLock);
-            loaded[what].icon = b;
-            loaded[what].done = true;
-        }
-        PostMessageW(iconTell, iconMessage, 0, 0);
-    });
-    return IconState::Coming;
-}
-bool fillIcons(std::vector<App>& apps) {
-    bool more = false;
-    for (auto& a : apps) {
-        if (a.state != IconState::Coming) continue;
-        bool path = a.pinned && a.key.find(L'\\') != std::wstring::npos;
-        a.state = iconOf(a.launch, path ? a.key : L"", a.icon);
-        a.seen.to = a.state == IconState::Coming ? 0.f : 1.f;
-        more |= a.state != IconState::Coming;
-    }
-    return more;
-}
-
 // ---- pins
 
 std::vector<Pin> pins;
@@ -268,7 +192,7 @@ void savePins() {
 
 // ---- windows
 
-static bool belongsOnBar(HWND w) {
+static bool isApp(HWND w) {
     if (!IsWindowVisible(w)) return false;
     LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
     if (ex & WS_EX_TOOLWINDOW) return false;
@@ -282,7 +206,7 @@ static bool belongsOnBar(HWND w) {
 std::vector<Open> openWindows() {
     std::vector<HWND> all;
     EnumWindows([](HWND w, LPARAM l) -> BOOL {
-        if (belongsOnBar(w)) reinterpret_cast<std::vector<HWND>*>(l)->push_back(w);
+        if (isApp(w)) reinterpret_cast<std::vector<HWND>*>(l)->push_back(w);
         return TRUE;
     }, reinterpret_cast<LPARAM>(&all));
     // Asking every window for its program each time would be slow; a window never changes it.
@@ -319,143 +243,28 @@ std::vector<Open> openWindows() {
     return out;
 }
 
-bool refreshApps(std::vector<App>& apps, const std::vector<Open>& open) {
-    bool changed = false;
-    std::vector<std::vector<HWND>> before;
-    for (auto& a : apps) {
-        before.push_back(std::move(a.windows));
-        a.windows.clear();
-        a.pinned = isPinned(a.key, a.id);
-    }
-    size_t known = apps.size();
-    auto same = [](const App& a, const std::wstring& key, const std::wstring& id) { return a.key == key || (!id.empty() && a.id == id); };
-    for (auto& p : pins) {
-        if (std::any_of(apps.begin(), apps.end(), [&](const App& a) { return same(a, p.key, p.id); })) continue;
-        App a;
-        a.key = p.key;
-        a.id = p.id;
-        a.name = p.name;
-        a.launch = p.launch;
-        a.pinned = true;
-        apps.push_back(std::move(a));
-    }
-    for (auto& o : open) {
-        auto it = std::find_if(apps.begin(), apps.end(), [&](const App& a) { return same(a, o.key, o.id); });
-        if (it == apps.end()) {
-            App a;
-            a.key = o.key;
-            a.id = o.id;
-            a.launch = o.launch;
-            a.name = o.name;
-            apps.push_back(std::move(a));
-            it = apps.end() - 1;
-        }
-        it->windows.push_back(o.window);
-    }
-    changed = fillIcons(apps) || apps.size() != known;
-    for (size_t i = 0; i < apps.size(); i++) {
-        App& a = apps[i];
-        // The order of windows changes with every click; which ones there are does not.
-        std::sort(a.windows.begin(), a.windows.end());
-        if (i < known && before[i] != a.windows) changed = true;
-        a.gone = !a.pinned && a.windows.empty();
-        float to = a.gone ? 0.f : 1.f;
-        if (to != a.size.to) changed = true;
-        a.size.to = to;
-    }
-    return changed;
-}
-
-HWND showApp(App& a, HWND front) {
-    if (a.windows.empty()) return start(a.launch), nullptr;
-    auto at = std::find(a.windows.begin(), a.windows.end(), front);
-    HWND w;
-    if (at == a.windows.end()) {
-        // The one used last is the highest.
-        w = a.windows.front();
-        for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT))
-            if (std::find(a.windows.begin(), a.windows.end(), h) != a.windows.end() && !IsIconic(h)) { w = h; break; }
-    } else if (a.windows.size() == 1) {
-        minimize(front);
-        return nullptr;
-    } else {
-        w = ++at == a.windows.end() ? a.windows.front() : *at;
-    }
-    bring(w);
-    return w;
-}
 void start(const std::wstring& launch) {
     AllowSetForegroundWindow(ASFW_ANY); // the new program may come to the front
-    // Windows can take half a second for this, and nothing on the bar would move meanwhile.
-    pictures.add([launch] {
-        std::thread([launch] {
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-            SHELLEXECUTEINFOW i{};
-            i.cbSize = sizeof i;
-            i.fMask = SEE_MASK_NOASYNC;
-            i.lpFile = launch.c_str();
-            i.nShow = SW_SHOWNORMAL;
-            ShellExecuteExW(&i);
-            CoUninitialize();
-        }).detach();
-    });
+    // Windows can take half a second for this, and nothing would move meanwhile.
+    std::thread([launch] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        SHELLEXECUTEINFOW i{};
+        i.cbSize = sizeof i;
+        i.fMask = SEE_MASK_NOASYNC;
+        i.lpFile = launch.c_str();
+        i.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&i);
+        CoUninitialize();
+    }).detach();
 }
-void closeApp(const App& a) {
-    for (HWND w : a.windows) PostMessageW(w, WM_CLOSE, 0, 0);
-}
-// A program that runs as administrator does not take orders from one that does not.
-static bool above(HWND w) {
-    auto level = [](HANDLE p) {
-        HANDLE t = nullptr;
-        DWORD n = 0, r = 0;
-        BYTE b[256];
-        if (OpenProcessToken(p, TOKEN_QUERY, &t)) {
-            if (GetTokenInformation(t, TokenIntegrityLevel, b, sizeof b, &n)) {
-                PSID s = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(b)->Label.Sid;
-                r = *GetSidSubAuthority(s, *GetSidSubAuthorityCount(s) - 1);
-            }
-            CloseHandle(t);
+void bring(const Open& o) {
+    if (IsIconic(o.window)) {
+        ShowWindow(o.window, SW_RESTORE);
+        if (IsIconic(o.window)) {
+            // It runs as administrator and does not listen to us. Started again, Task Manager shows the one there is.
+            if (stem(o.key) == L"taskmgr") return start(L"taskmgr.exe");
+            SwitchToThisWindow(o.window, TRUE);
         }
-        return r;
-    };
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!p) return true;
-    DWORD other = level(p);
-    CloseHandle(p);
-    return !other || other > level(GetCurrentProcess());
-}
-void minimize(HWND w) {
-    windows_.add([w] {
-        ShowWindowAsync(w, SW_MINIMIZE);
-        if (!above(w)) return;
-        // It does not listen to us. Then at least the window below it comes to the front.
-        Sleep(60);
-        if (IsIconic(w)) return;
-        for (HWND n = GetWindow(w, GW_HWNDNEXT); n; n = GetWindow(n, GW_HWNDNEXT))
-            if (belongsOnBar(n) && !IsIconic(n)) return (void)SetForegroundWindow(n);
-    });
-}
-void bring(HWND w) {
-    windows_.add([w] {
-        bool strict = above(w);
-        if (IsIconic(w)) {
-            // This call is the one way that also works on the windows of an administrator.
-            std::wstring package;
-            // Task Manager is a special case that Windows itself knows: started again, it shows the one there is.
-            if (strict && stem(lower(programOf(w, package))) == L"taskmgr") return start(L"taskmgr.exe");
-            if (strict) SwitchToThisWindow(w, TRUE);
-            else ShowWindowAsync(w, SW_RESTORE);
-        }
-        // Windows only lets the one in front decide who comes next, or whoever made the last input. A key
-        // without meaning is one.
-        INPUT i[2]{};
-        for (auto& n : i) n.type = INPUT_KEYBOARD, n.ki.wVk = 0xE8, n.ki.dwExtraInfo = 0x57474C53;
-        i[1].ki.dwFlags = KEYEVENTF_KEYUP;
-        if (!SetForegroundWindow(w) || GetForegroundWindow() != w) {
-            SendInput(2, i, sizeof(INPUT));
-            if (!SetForegroundWindow(w) || GetForegroundWindow() != w) SwitchToThisWindow(w, TRUE);
-        }
-    });
+    }
+    SetForegroundWindow(o.window);
 }

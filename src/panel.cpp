@@ -1,5 +1,7 @@
 #include "app.h"
 #include <algorithm>
+#include <d2d1helper.h>
+#include <shellscalingapi.h>
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
@@ -14,71 +16,86 @@ bool Panel::create(const wchar_t* title) {
     c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     c.lpszClassName = L"WinGlassPanel";
     RegisterClassExW(&c);
-    hwnd = CreateWindowExW((passive ? WS_EX_NOACTIVATE : 0) | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, title, WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, app.inst, this);
+    hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, c.lpszClassName, title, WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, app.inst, this);
     return hwnd != nullptr;
 }
-void Panel::open(Bar& from, float centre) {
-    scale = from.scale;
-    from_ = &from;
-    bottom_ = from.last.top - from.px(8);
-    H = std::min(H, (bottom_ - from.area.top) / scale - 8);
-    middle_ = (from.area.top + bottom_) / 2;
-    int w = from.px(W), h = from.px(std::max(H, tall)), room = from.area.right - from.area.left;
+void Panel::open(float size) {
+    POINT p;
+    GetCursorPos(&p);
+    MONITORINFO m{};
+    m.cbSize = sizeof m;
+    GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), &m);
+    UINT dpi = 96, dpiY;
+    GetDpiForMonitor(MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &dpi, &dpiY);
+    float sw = (float)(m.rcWork.right - m.rcWork.left), sh = (float)(m.rcWork.bottom - m.rcWork.top);
+    scale = std::min({dpi / 96.f * size, sw * .96f / W, sh * .96f / H}); // it has to fit
+    middle_ = {(m.rcWork.left + m.rcWork.right) / 2, (m.rcWork.top + m.rcWork.bottom) / 2};
+    int w = (int)std::ceil(W * scale), h = (int)std::ceil(H * scale);
     if (surface.w != w || surface.h != h || !surface.target) app.gfx.make(surface, hwnd, w, h);
-    left_ = from.area.left + std::clamp(from.px(centre - W / 2), from.px(8), std::max(from.px(8), room - w - from.px(8)));
+    HWND f = GetForegroundWindow();
+    DWORD pid = 0;
+    GetWindowThreadProcessId(f, &pid);
+    before_ = pid != GetCurrentProcessId() ? f : nullptr;
     want = dirty = true;
+    down = false;
     mx = my = -1;
+    a.k = 520, a.c = 45;
     a.to = 1;
+    last = {};
     step(0);
-    if (passive) return;
-    // Allowed, because the click or the key that led here was ours.
+    // Allowed, because the key or the click that led here was meant for us.
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
 }
+void Panel::close(bool back) {
+    if (!want) return;
+    want = false;
+    shut = GetTickCount64();
+    a.to = 0;
+    a.k = 1300, a.c = 72; // out of the way at once
+    dirty = true;
+    if (back && before_ && IsWindow(before_) && !IsIconic(before_)) SetForegroundWindow(before_);
+}
 bool Panel::step(float dt) {
-    if (!want && a.x < .03f) {
+    if (!want && a.x < .04f) {
         a.jump(0);
         if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
-        last = {};
         dirty = false; // nobody sees it; a flag left standing would keep the loop running
         return false;
     }
     a.step(dt);
     bool more = moving(dt) || !a.rest();
-    float k = std::clamp(a.x, 0.f, 1.f);
-    int h = std::max(1, (int)std::lround(H * scale * (.8f + .2f * k)));
-    if (from_ && !centred) bottom_ = from_->last.top - from_->px(8);
-    int b = centred ? middle_ + h / 2 : bottom_;
-    RECT r{left_, b - h, left_ + (int)std::lround(W * scale), b};
+    // It grows out of its middle, a little.
+    float z = .93f + .07f * std::clamp(a.x, 0.f, 1.f);
+    int w = (int)std::lround(W * scale * z), h = (int)std::lround(H * scale * z);
+    RECT r{middle_.x - w / 2, middle_.y - h / 2, middle_.x - w / 2 + w, middle_.y - h / 2 + h};
     if (!EqualRect(&r, &last) || !IsWindowVisible(hwnd)) {
         last = r;
-        SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, h, SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
     }
     dirty = dirty || more;
     return more;
 }
-void Panel::draw() {
-    if (last.right == last.left || !surface.target) return;
+void Panel::draw(bool wait) {
+    bool draw = dirty && surface.target;
     dirty = false;
-    float k = std::clamp(a.x, 0.f, 1.f), h = (last.bottom - last.top) / scale;
-    app.gfx.begin(surface, scale);
+    if (!draw) return;
+    float k = std::clamp(a.x, 0.f, 1.f);
+    app.gfx.begin(surface, (last.right - last.left) / W);
     auto* dc = app.gfx.dc.p;
-    app.paint.pane(dc, W, h);
-    // What is inside rises with the window.
-    dc->SetTransform(D2D1::Matrix3x2F::Translation(0, (1 - k) * (centred ? -18 : 26)) * D2D1::Matrix3x2F::Scale(scale, scale));
+    app.paint.pane(dc, W, H);
     Com<ID2D1SolidColorBrush> b;
     if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), b.put()))) paint(dc, b.p, k);
-    app.gfx.end(surface, false);
+    if (FAILED(app.gfx.end(surface, wait))) app.lost = true;
 }
 LRESULT Panel::message(UINT m, WPARAM w, LPARAM l) {
     auto at = [&] { mx = GET_X_LPARAM(l) / scale, my = GET_Y_LPARAM(l) / scale, dirty = true; };
     switch (m) {
     case WM_NCCALCSIZE: return 0;
-    case WM_NCACTIVATE: return DefWindowProcW(hwnd, m, TRUE, -1);
+    case WM_NCACTIVATE: return DefWindowProcW(hwnd, m, TRUE, -1); // the material fades on inactive windows
     case WM_ERASEBKGND: return 1;
-    case WM_MOUSEACTIVATE: return passive ? MA_NOACTIVATE : MA_ACTIVATE;
     case WM_ACTIVATE:
-        if (!passive && LOWORD(w) == WA_INACTIVE && !stays()) close();
+        if (LOWORD(w) == WA_INACTIVE) close();
         return 0;
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, hwnd, 0};
@@ -90,18 +107,32 @@ LRESULT Panel::message(UINT m, WPARAM w, LPARAM l) {
     }
     case WM_MOUSELEAVE: mx = my = -1; dirty = true; return 0;
     case WM_LBUTTONDOWN: at(); down = true; SetCapture(hwnd); press(); return 0;
-    case WM_LBUTTONUP:
+    case WM_LBUTTONUP: {
         at();
-        if (down) release();
+        bool was = down;
         down = false;
         ReleaseCapture();
+        if (was) release();
         return 0;
+    }
     case WM_RBUTTONUP: at(); other(); return 0;
-    case WM_MBUTTONUP: at(); middle(); return 0;
     case WM_MOUSEWHEEL: wheel((float)GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA); dirty = true; return 0;
     case WM_KEYDOWN: key(w); dirty = true; return 0;
     case WM_CHAR: type((wchar_t)w); dirty = true; return 0;
-    case WM_CLOSE: close(); return 0;
+    // Alt is often still held from the shortcut. It must not open a menu, and typing goes on regardless.
+    case WM_SYSKEYDOWN:
+        if (w == VK_F4) close(true);
+        else if (w != VK_MENU && w != VK_SPACE) key(w);
+        dirty = true;
+        return 0;
+    case WM_SYSKEYUP: return 0;
+    case WM_SYSCHAR:
+        if (w > 32) type((wchar_t)w), dirty = true;
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((w & 0xFFF0) == SC_KEYMENU) return 0;
+        break;
+    case WM_CLOSE: close(true); return 0;
     }
     return DefWindowProcW(hwnd, m, w, l);
 }
